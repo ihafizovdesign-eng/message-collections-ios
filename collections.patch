@@ -1,0 +1,2313 @@
+diff --git a/submodules/ChatPresentationInterfaceState/Sources/ChatPanelInterfaceInteraction.swift b/submodules/ChatPresentationInterfaceState/Sources/ChatPanelInterfaceInteraction.swift
+index efae560fe2bed26b99a11d4e44006b94f94a1bcf..fc982cdde5605c037805896ea2fb5cc792251b11 100644
+--- a/submodules/ChatPresentationInterfaceState/Sources/ChatPanelInterfaceInteraction.swift
++++ b/submodules/ChatPresentationInterfaceState/Sources/ChatPanelInterfaceInteraction.swift
+@@ -67,6 +67,10 @@ public enum ChatTranslationDisplayType {
+ }
+ 
+ public final class ChatPanelInterfaceInteraction {
++    public var isAddingToCollection: (() -> Bool)?
++    public var addSelectedMessagesToCollection: (() -> Void)?
++    public var openCollectionsSearch: ((String) -> Void)?
++
+     /// Puts `mediaDraft` (or none) in place of the voice draft and `textState` in the field, in one update laid out on
+     /// `transition`: dictation trades a voice draft for its text and back, moving its own pieces on the same transition.
+     /// Set by the chat.
+diff --git a/submodules/ContactListUI/Sources/ContactListNode.swift b/submodules/ContactListUI/Sources/ContactListNode.swift
+index 65047bf5075ee18565d81b7e258b9475bfaccbb2..4fe5e27611a41156c8ad6c941e31470801beffe8 100644
+--- a/submodules/ContactListUI/Sources/ContactListNode.swift
++++ b/submodules/ContactListUI/Sources/ContactListNode.swift
+@@ -455,7 +455,8 @@ private func contactListNodeEntries(
+     var addHeader = false
+     if #available(iOSApplicationExtension 10.0, iOS 10.0, *) {
+         let (suppressed, syncDisabled) = warningSuppressed
+-        if !peers.isEmpty && !syncDisabled {
++        // An offline demo uses a fixed directory and never needs device contacts.
++        if !peers.isEmpty && !syncDisabled && !isOfflineDemoEnabled {
+             let title = strings.Contacts_PermissionsTitle
+             let text = strings.Contacts_PermissionsText
+             switch authorizationStatus {
+@@ -652,7 +653,7 @@ private func contactListNodeEntries(
+                     allSelected = false
+                 }
+                 var actionTitle: String?
+-                if !"".isEmpty, peerIds.count > 1 {
++                if isOfflineDemoEnabled, peerIds == CollectionsDemoPeers.members {
+                     actionTitle = allSelected ? strings.Premium_Gift_ContactSelection_DeselectAll.uppercased() : strings.Premium_Gift_ContactSelection_SelectAll.uppercased()
+                 }
+                 let header: ListViewItemHeader? = ChatListSearchItemHeader(type: .text(title.uppercased(), AnyHashable(10 * sectionId + (allSelected ? 1 : 0))), theme: theme, strings: strings, actionTitle: actionTitle, action: { _ in
+diff --git a/submodules/TelegramCore/Sources/Account/Account.swift b/submodules/TelegramCore/Sources/Account/Account.swift
+index c3f81b5f19b20ffe6708967d57b2a287e2c988da..f1cfef18c4abad693a5a92aff8e91a316afedcef 100644
+--- a/submodules/TelegramCore/Sources/Account/Account.swift
++++ b/submodules/TelegramCore/Sources/Account/Account.swift
+@@ -1482,7 +1482,7 @@ public class Account {
+             }
+         }
+         let launchTimeline = network.launchTimeline
+-        self.networkStateValue.set(networkStateSignal
++        self.networkStateValue.set((isOfflineDemoEnabled ? Signal<AccountNetworkState, NoError>.single(.online(proxy: nil)) : networkStateSignal)
+         |> distinctUntilChanged
+         |> beforeNext { state -> Void in
+             // The chat list's title as it shows: every change, the first `online` clearing the launch's title.
+diff --git a/submodules/TelegramCore/Sources/Account/OfflineCollectionsDemo.swift b/submodules/TelegramCore/Sources/Account/OfflineCollectionsDemo.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..fda894005bc1884e20751e49bac7a226da4f5efd
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/Account/OfflineCollectionsDemo.swift
+@@ -0,0 +1,180 @@
++import Foundation
++import MtProtoKit
++import Postbox
++import SwiftSignalKit
++
++public var isOfflineDemoEnabled: Bool {
++    #if targetEnvironment(simulator)
++    return Bundle.main.bundleIdentifier == "org.shumdemo.Telegram"
++    #else
++    return false
++    #endif
++}
++
++public enum CollectionsDemoPeers {
++    private static func user(_ id: Int64) -> PeerId {
++        return PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(id))
++    }
++
++    public static let ryan = user(9000001)
++    public static let emma = user(9000002)
++    public static let james = user(9000003)
++    public static let michael = user(9000004)
++    public static let members = [emma, james]
++    public static let people: [(id: PeerId, name: String, username: String, contact: Bool)] = [
++        (emma, "Emma", "emma_finance", true),
++        (james, "James", "james_nyc", true),
++        (michael, "Michael · Event Owner", "michael_gala", true),
++        (user(9000007), "Alex Morgan", "alexmorgan", true),
++        (user(9000008), "Chloe Chen", "chloe_nyc", true),
++        (user(9000009), "Daniel Kim", "danielk", true),
++        (user(9000010), "Lisa Baker", "lisabaker", true),
++        (user(9000011), "Nina Brooks", "nina_events", false),
++        (user(9000012), "Oliver Park", "oliver_photo", false)
++    ]
++    public static let approvals = PeerId(namespace: Namespaces.Peer.CloudGroup, id: PeerId.Id._internalFromInt64Value(9000006))
++    public static let finance = PeerId(namespace: Namespaces.Peer.CloudGroup, id: PeerId.Id._internalFromInt64Value(9000005))
++}
++
++public func prepareOfflineDemo(accountManager: AccountManager<TelegramAccountManagerTypes>, rootPath: String, encryptionParameters: ValueBoxEncryptionParameters) -> Signal<Void, NoError> {
++    precondition(isOfflineDemoEnabled && rootPath.contains("telegram-offline-demo-data"))
++    let replay = ProcessInfo.processInfo.arguments.contains("-CollectionsReplay")
++    let replayKey = "collections.replay.account.v2"
++    if replay { UserDefaults.standard.set(Int.random(in: 10000000 ... 99999999), forKey: replayKey) }
++    let stored = UserDefaults.standard.integer(forKey: replayKey)
++    let accountId = AccountRecordId(rawValue: stored == 0 ? 9000013 : Int64(stored))
++    return accountTransaction(rootPath: rootPath, id: accountId, encryptionParameters: encryptionParameters, isReadOnly: false, transaction: { postbox, transaction -> Void in
++        if !(transaction.getState() is AuthorizedAccountState) {
++            seedCollectionsDemo(postbox: postbox, transaction: transaction)
++        }
++        // Keep existing demo accounts usable after adding the offline directory.
++        let people = CollectionsDemoPeers.people
++        transaction.updatePeersInternal(people.map { demoUser($0.id, $0.name, username: $0.username) }, update: { _, peer in peer })
++        transaction.replaceContactPeerIds(Set(people.filter { $0.contact }.map(\.id)))
++    })
++    |> `catch` { _ -> Signal<Void, NoError> in
++        preconditionFailure("Unable to open the local demo database")
++    }
++    |> mapToSignal { _ in
++        return accountManager.transaction { transaction -> Void in
++            transaction.updateRecord(accountId, { _ in
++                return AccountRecord(id: accountId, attributes: [
++                    .environment(AccountEnvironmentAttribute(environment: .production)),
++                    .sortOrder(AccountSortOrderAttribute(order: 0))
++                ], temporarySessionId: nil)
++            })
++            transaction.setCurrentId(accountId)
++            transaction.removeAuth()
++        }
++    }
++}
++
++private func demoUser(_ id: PeerId, _ name: String, username: String? = nil) -> TelegramUser {
++    return TelegramUser(id: id, accessHash: .personal(1), firstName: name, lastName: nil, username: username, phone: nil, photo: [], botInfo: nil, restrictionInfo: nil, flags: [], emojiStatus: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, subscriberCount: nil, verificationIconFileId: nil)
++}
++
++private func seedCollectionsDemo(postbox: Postbox, transaction: Transaction) {
++    typealias People = CollectionsDemoPeers
++    let now = Int32(Date().timeIntervalSince1970)
++    transaction.setState(AuthorizedAccountState(isTestingEnvironment: false, masterDatacenterId: 2, peerId: People.ryan, state: AuthorizedAccountState.State(pts: 1, qts: 0, date: now, seq: 0), invalidatedChannels: []))
++    let group = TelegramGroup(id: People.finance, title: "Finance · NYC Gala", photo: [], participantCount: 3, role: .creator(rank: nil), membership: .Member, flags: [], defaultBannedRights: nil, migrationReference: nil, creationDate: now - 86400, version: 1)
++    let approvals = TelegramGroup(id: People.approvals, title: "Michael · Event Owner", photo: [], participantCount: 2, role: .creator(rank: nil), membership: .Member, flags: [], defaultBannedRights: nil, migrationReference: nil, creationDate: now - 86400, version: 1)
++    transaction.updatePeersInternal([demoUser(People.ryan, "Ryan"), group, approvals], update: { _, peer in peer })
++    let conversation: [(PeerId, String, String?)] = [
++        (People.james, "How are we already this close to the gala?", nil),
++        (People.ryan, "We should get the budget sorted this week.", nil),
++        (People.james, "I’ve got a few quotes coming in. Can Emma help us pull it together?", nil),
++        (People.ryan, "Good call. I’ll add her here.", nil),
++    ]
++    for (index, item) in conversation.enumerated() {
++        let media = item.2.map { [collectionsDemoPDF(postbox: postbox, name: $0, fileId: Int64(9200000 + index))] } ?? []
++        _ = collectionsDemoInsert(transaction: transaction, peer: People.finance, author: item.0, text: item.1, at: now - Int32((conversation.count - index) * 28), media: media)
++    }
++    _ = collectionsDemoInsert(transaction: transaction, peer: People.approvals, author: People.michael, text: "Send me the gala budget when it’s ready.", at: now - 390)
++    for peer in [People.finance, People.approvals] {
++        transaction.removeHole(peerId: peer, threadId: nil, namespace: Namespaces.Message.Cloud, space: .everywhere, range: 1 ... (Int32.max - 1))
++        transaction.updatePeerChatListInclusion(peer, inclusion: .ifHasMessagesOrOneOf(groupId: .root, pinningIndex: nil, minTimestamp: nil))
++        transaction.resetIncomingReadStates([peer: [Namespaces.Message.Cloud: .idBased(maxIncomingReadId: 20000, maxOutgoingReadId: 20000, maxKnownId: 20000, count: 0, markedUnread: false)]])
++    }
++    for groupId: PeerGroupId in [.root, Namespaces.PeerGroup.archive] {
++        for hole in transaction.allChatListHoles(groupId: groupId) {
++            transaction.replaceChatListHole(groupId: groupId, index: hole.index, hole: nil)
++        }
++    }
++}
++
++func collectionsDemoPDF(postbox: Postbox, name: String, fileId: Int64) -> TelegramMediaFile {
++    let line = "BT /F1 23 Tf 72 700 Td (\(name)) Tj ET"
++    let objects = [
++        "<< /Type /Catalog /Pages 2 0 R >>",
++        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
++        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
++        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
++        "<< /Length \(line.utf8.count) >>\nstream\n\(line)\nendstream"
++    ]
++    var document = "%PDF-1.4\n"
++    var offsets: [Int] = []
++    for (index, object) in objects.enumerated() {
++        offsets.append(document.utf8.count)
++        document += "\(index + 1) 0 obj\n\(object)\nendobj\n"
++    }
++    let tableOffset = document.utf8.count
++    document += "xref\n0 6\n0000000000 65535 f \n"
++    for offset in offsets {
++        document += String(format: "%010d 00000 n \n", offset)
++    }
++    document += "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n\(tableOffset)\n%%EOF"
++    let data = Data(document.utf8)
++    let resource = LocalFileMediaResource(fileId: fileId, size: Int64(data.count))
++    postbox.mediaBox.storeResourceData(resource.id, data: data, synchronous: true)
++    return TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.LocalFile, id: fileId), partialReference: nil, resource: resource, previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "application/pdf", size: Int64(data.count), attributes: [.FileName(fileName: name)], alternativeRepresentations: [])
++}
++
++private func nextCollectionsDemoMessageId(_ transaction: Transaction) -> Int32 {
++    let key = "collections-demo-next-message"
++    let next = (transaction.keychainEntryForKey(key).flatMap { String(data: $0, encoding: .utf8) }.flatMap(Int32.init) ?? 1000) + 1
++    transaction.setKeychainEntry(Data(String(next).utf8), forKey: key)
++    return next
++}
++
++@discardableResult
++func collectionsDemoInsert(transaction: Transaction, peer: PeerId, author: PeerId, text: String, at timestamp: Int32, media: [Media] = [], attributes: [MessageAttribute] = []) -> MessageId {
++    let id = MessageId(peerId: peer, namespace: Namespaces.Message.Cloud, id: nextCollectionsDemoMessageId(transaction))
++    let incoming = author != CollectionsDemoPeers.ryan
++    let (tags, globalTags) = tagsForStoreMessage(incoming: incoming, attributes: attributes, media: media, textEntities: nil, isPinned: false)
++    let message = StoreMessage(id: id, customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: nil, timestamp: timestamp, flags: incoming ? [.Incoming] : [], tags: tags, globalTags: globalTags, localTags: [], forwardInfo: nil, authorId: author, text: text, attributes: attributes, media: media)
++    // The local feed is complete. IDs skipped here belong to the other demo chat.
++    _ = transaction.addMessages([message], location: .InOrder)
++    return id
++}
++
++func offlineDemoOutgoingMessages(transaction: Transaction, messages: [StoreMessage]) -> [StoreMessage] {
++    return messages.map { message in
++        var flags = message.flags
++        flags.remove([.Unsent, .Sending, .Failed])
++        return StoreMessage(id: MessageId(peerId: message.id.peerId, namespace: Namespaces.Message.Cloud, id: nextCollectionsDemoMessageId(transaction)), customStableId: message.customStableId, globallyUniqueId: message.globallyUniqueId, groupingKey: message.groupingKey, threadId: message.threadId, timestamp: message.timestamp, flags: flags, tags: message.tags, globalTags: message.globalTags, localTags: message.localTags, forwardInfo: message.forwardInfo, authorId: message.authorId, text: message.text, attributes: message.attributes, media: message.media)
++    }
++}
++
++// Offline transport follows the demo pattern from Telegram Video Favorites.
++final class OfflineDemoNetworkEngine: NetworkEngine {
++    var kind: NetworkEngineKind { .mtProtoKit }
++
++    func makeSession(datacenterId: Int, role: NetworkEngineSessionRole, usageCalculationInfo: MTNetworkUsageCalculationInfo?, delegate: NetworkEngineSessionDelegate?) -> NetworkEngineSession {
++        return OfflineDemoNetworkSession(datacenterId: datacenterId)
++    }
++}
++
++private final class OfflineDemoNetworkSession: NetworkEngineSession, NetworkEngineRequestService {
++    let datacenterId: Int
++    var requestService: NetworkEngineRequestService { self }
++
++    init(datacenterId: Int) { self.datacenterId = datacenterId }
++    func setPaused(_ paused: Bool) {}
++    func setOnline(_ online: Bool) {}
++    func awaitLaunchLead() {}
++    func addUpdateSink(_ sink: NetworkEngineUpdateSink) {}
++    func stop() {}
++    func add(_ request: NetworkEngineRequest) -> Disposable { EmptyDisposable }
++    func movePendingRequests(to service: NetworkEngineRequestService, deadline: Double, completion: @escaping () -> Void) { completion() }
++}
+diff --git a/submodules/TelegramCore/Sources/Network/Network.swift b/submodules/TelegramCore/Sources/Network/Network.swift
+index 1072269cd0ee38882a622b242619b814e9f570ed..4e8b2637ecfb4aa4a821e803bfe44025d85efb7b 100644
+--- a/submodules/TelegramCore/Sources/Network/Network.swift
++++ b/submodules/TelegramCore/Sources/Network/Network.swift
+@@ -474,6 +474,9 @@ func networkEngineRustDisabledReason(appConfiguration: AppConfiguration, engineS
+ }
+ 
+ private func resolveNetworkEngine(accountId: AccountRecordId, context: MTContext, factory: NetworkEngineFactory?, settings: NetworkEngineSettings?, rustDisabledReason: String?, isAppExtension: Bool) -> NetworkEngine {
++    if isOfflineDemoEnabled {
++        return OfflineDemoNetworkEngine()
++    }
+     let preferredEngine = settings?.engine ?? NetworkEngineSettings.defaultSettings.engine
+     guard let factory = factory else {
+         Logger.shared.log("Network", "Account \(accountId.int64): engine mtProtoKit (no factory, preferred \(preferredEngine.rawValue))")
+@@ -688,7 +691,7 @@ func initializedNetwork(accountId: AccountRecordId, arguments: NetworkInitializa
+             }
+             #endif
+             
+-            if !supplementary {
++            if !supplementary && !isOfflineDemoEnabled {
+                 context.setDiscoverBackupAddressListSignal(MTBackupAddressSignals.fetchBackupIps(testingEnvironment, currentContext: context, additionalSource: wrappedAdditionalSource, phoneNumber: phoneNumber, mainDatacenterId: datacenterId))
+                 let externalRequestVerificationStream = arguments.externalRequestVerificationStream
+                 context.setExternalRequestVerification({ nonce in
+@@ -1117,6 +1120,9 @@ public final class Network: NSObject {
+                 return .never()
+             }
+         }, isContextNetworkAccessAllowed: { [weak self] in
++            if isOfflineDemoEnabled {
++                return .single(false)
++            }
+             if let strongSelf = self {
+                 return strongSelf.shouldKeepConnection.get() |> distinctUntilChanged
+             } else {
+diff --git a/submodules/TelegramCore/Sources/PendingMessages/EnqueueMessage.swift b/submodules/TelegramCore/Sources/PendingMessages/EnqueueMessage.swift
+index 3c5082c58c6f2c7301ef9b261d5c31119a01d101..12075c99937cd776156fa78684040c6a2e450af1 100644
+--- a/submodules/TelegramCore/Sources/PendingMessages/EnqueueMessage.swift
++++ b/submodules/TelegramCore/Sources/PendingMessages/EnqueueMessage.swift
+@@ -1561,6 +1561,9 @@ func enqueueMessages(transaction: Transaction, account: Account, peerId: PeerId,
+                 }
+             }
+             
++            if isOfflineDemoEnabled {
++                storeMessages = offlineDemoOutgoingMessages(transaction: transaction, messages: storeMessages)
++            }
+             let globallyUniqueIdToMessageId = transaction.addMessages(storeMessages, location: .Random)
+             for globallyUniqueId in globallyUniqueIds {
+                 messageIds.append(globallyUniqueIdToMessageId[globallyUniqueId])
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift b/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift
+index e5cbd3809b5c906fd59db6c288eba10ba84d4e1a..dffd50f3129773328d09150960b8abd5ba0dc4f7 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift
+@@ -57,6 +57,23 @@ public extension TelegramEngine {
+         }
+ 
+         public func searchRemotePeers(query: String, scope: TelegramSearchPeersScope = .everywhere) -> Signal<([FoundPeer], [FoundPeer]), NoError> {
++            if isOfflineDemoEnabled {
++                guard scope == .everywhere || scope == .privateChats else { return .single(([], [])) }
++                let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
++                let prefix = term.hasPrefix("@") ? String(term.dropFirst()) : term
++                guard !prefix.isEmpty else { return .single(([], [])) }
++                return self.account.postbox.transaction { transaction -> ([FoundPeer], [FoundPeer]) in
++                    var contacts: [FoundPeer] = []
++                    var global: [FoundPeer] = []
++                    for entry in CollectionsDemoPeers.people {
++                        guard entry.username.hasPrefix(prefix) || entry.name.lowercased().contains(term),
++                              let peer = transaction.getPeer(entry.id) else { continue }
++                        let found = FoundPeer(peer: EnginePeer(peer), subscribers: nil)
++                        if entry.contact { contacts.append(found) } else { global.append(found) }
++                    }
++                    return (contacts, global)
++                }
++            }
+             return _internal_searchPeers(accountPeerId: self.account.peerId, postbox: self.account.postbox, network: self.account.network, query: query, scope: scope)
+         }
+ 
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/DemoMessageCollections.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/DemoMessageCollections.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..a3f32f72c36207ddef7a6306cebfd2a11f17f8bd
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/DemoMessageCollections.swift
+@@ -0,0 +1,221 @@
++import Foundation
++import Postbox
++import SwiftSignalKit
++
++public struct DemoMessageCollection: Codable {
++    public struct Item: Codable {
++        public let id: MessageId
++        public let author: String
++        public let text: String
++        public let files: [String]
++    }
++
++    public let id: UUID
++    public var title: String
++    public var passwordMode: Bool = false
++    // Read cards made before per-person access was available.
++    fileprivate var includesMichael: Bool?
++    fileprivate var selectedPeople: [PeerId]?
++    public var viewerIds: [PeerId] {
++        if let selectedPeople { return selectedPeople }
++        return CollectionsDemoPeers.members + (includesMichael == true ? [CollectionsDemoPeers.michael] : [])
++    }
++
++    public func hasCard(in chat: PeerId) -> Bool {
++        return self.cards.contains { $0.peerId == chat }
++    }
++    public var updated: Bool = false
++    public var shared: Bool { cards.count > 1 }
++    public let source: PeerId
++    public fileprivate(set) var items: [Item]
++    fileprivate var cards: [MessageId]
++
++    public func containsCard(_ messageId: MessageId) -> Bool {
++        return self.cards.contains(messageId)
++    }
++
++    public var summary: String {
++        let files = self.items.reduce(0) { $0 + $1.files.count }
++        return "\(self.items.count) message\(self.items.count == 1 ? "" : "s") · \(files) file\(files == 1 ? "" : "s")"
++    }
++
++    fileprivate mutating func add(_ items: [Item]) -> Bool {
++        let existing = Set(self.items.map(\.id))
++        let newItems = items.filter { !existing.contains($0.id) }
++        self.items.append(contentsOf: newItems)
++        return !newItems.isEmpty
++    }
++}
++
++private let collectionsDemoKey = "collections-demo-store-v1"
++
++func _internal_demoMessageCollections(account: Account) -> Signal<[DemoMessageCollection], NoError> {
++    guard isOfflineDemoEnabled else { return .single([]) }
++    return account.postbox.transaction { transaction in
++        readCollections(transaction)
++    }
++}
++
++private func readCollections(_ transaction: Transaction) -> [DemoMessageCollection] {
++    guard let data = transaction.keychainEntryForKey(collectionsDemoKey) else { return [] }
++    return (try? JSONDecoder().decode([DemoMessageCollection].self, from: data)) ?? []
++}
++
++private func cardContent(_ collection: DemoMessageCollection) -> (String, [MessageAttribute]) {
++    let label = collection.updated ? "Open Collection · Updated just now" : "Open Collection"
++    let prefix = "🔒" + "\(collection.title)\n\(collection.summary)\n"
++    let start = prefix.utf16.count
++    let entity = MessageTextEntity(range: start ..< (start + label.utf16.count), type: .TextUrl(url: "tg://demo-collection/\(collection.id.uuidString)"))
++    return (prefix + label, [TextEntitiesMessageAttribute(entities: [entity])])
++}
++
++func _internal_saveDemoMessageCollection(account: Account, source: PeerId, ids: [MessageId], title: String, existing: UUID?, passwordMode: Bool, viewerIds: [PeerId]) -> Signal<DemoMessageCollection?, NoError> {
++    guard isOfflineDemoEnabled, source == CollectionsDemoPeers.finance else { return .single(nil) }
++    let ids = Set(ids).sorted()
++    return account.postbox.transaction { transaction -> DemoMessageCollection? in
++        let now = Int32(Date().timeIntervalSince1970)
++        let items = ids.compactMap { id -> DemoMessageCollection.Item? in
++            guard id.peerId == source, let message = transaction.getMessage(id), !message.isCopyProtected(),
++                  message.secretMediaDuration == nil,
++                  !message.attributes.contains(where: { attribute in
++                      guard let entities = attribute as? TextEntitiesMessageAttribute else { return false }
++                      return entities.entities.contains { entity in
++                          if case let .TextUrl(url) = entity.type { return url.hasPrefix("tg://demo-collection/") }
++                          return false
++                      }
++                  }) else { return nil }
++            let files = message.media.compactMap { ($0 as? TelegramMediaFile)?.fileName }
++            guard !message.text.isEmpty || !files.isEmpty else { return nil }
++            return DemoMessageCollection.Item(id: id, author: (message.author as? TelegramUser)?.nameOrPhone ?? "", text: message.text, files: files)
++        }
++        guard !items.isEmpty, items.count == ids.count else { return nil }
++        var records = readCollections(transaction)
++        if let existing {
++            guard let index = records.firstIndex(where: { $0.id == existing && $0.source == source }) else { return nil }
++            guard records[index].add(items) else { return records[index] }
++            records[index].updated = true
++            let updated = records[index]
++            let (text, attributes) = cardContent(updated)
++            for card in updated.cards {
++                transaction.updateMessage(card, update: { message in
++                    return .update(StoreMessage(id: message.id, customStableId: nil, globallyUniqueId: message.globallyUniqueId, groupingKey: nil, threadId: message.threadId, timestamp: message.timestamp, flags: StoreMessageFlags(message.flags), tags: message.tags, globalTags: message.globalTags, localTags: message.localTags, forwardInfo: nil, authorId: message.author?.id, text: text, attributes: attributes, media: []))
++                })
++            }
++            if updated.shared && items.contains(where: { $0.files.contains("Decor Proposal.pdf") }) {
++                startCollectionScene(transaction, scene: 3)
++            }
++            transaction.setKeychainEntry(try! JSONEncoder().encode(records), forKey: collectionsDemoKey)
++            return updated
++        }
++        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
++        guard !title.isEmpty else { return nil }
++        var record = DemoMessageCollection(id: UUID(), title: title, passwordMode: passwordMode, selectedPeople: viewerIds, source: source, items: items, cards: [])
++        let (text, attributes) = cardContent(record)
++        record.cards = [collectionsDemoInsert(transaction: transaction, peer: source, author: account.peerId, text: text, at: now, attributes: attributes)]
++        if records.isEmpty { startCollectionScene(transaction, scene: 1) }
++        records.append(record)
++        transaction.setKeychainEntry(try! JSONEncoder().encode(records), forKey: collectionsDemoKey)
++        return record
++    }
++}
++
++func _internal_editDemoCollectionAccess(account: Account, id: UUID, passwordMode: Bool, viewerIds: [PeerId]) -> Signal<DemoMessageCollection?, NoError> {
++    guard isOfflineDemoEnabled else { return .single(nil) }
++    return account.postbox.transaction { transaction -> DemoMessageCollection? in
++        var records = readCollections(transaction)
++        guard let index = records.firstIndex(where: { $0.id == id && $0.source == CollectionsDemoPeers.finance }) else { return nil }
++        records[index].passwordMode = passwordMode
++        records[index].selectedPeople = viewerIds
++        guard let data = try? JSONEncoder().encode(records) else { return nil }
++        transaction.setKeychainEntry(data, forKey: collectionsDemoKey)
++        return records[index]
++    }
++}
++
++func _internal_shareDemoMessageCollection(account: Account, id: UUID, recipient: PeerId) -> Signal<Bool, NoError> {
++    guard isOfflineDemoEnabled, recipient == CollectionsDemoPeers.approvals else { return .single(false) }
++    return account.postbox.transaction { transaction in
++        var records = readCollections(transaction)
++        guard let index = records.firstIndex(where: { $0.id == id }) else { return false }
++        if !records[index].passwordMode && !records[index].viewerIds.contains(CollectionsDemoPeers.michael) {
++            records[index].selectedPeople = records[index].viewerIds + [CollectionsDemoPeers.michael]
++        }
++        if records[index].hasCard(in: recipient) {
++            guard let data = try? JSONEncoder().encode(records) else { return false }
++            transaction.setKeychainEntry(data, forKey: collectionsDemoKey)
++            return true
++        }
++        let now = Int32(Date().timeIntervalSince1970)
++        let (text, attributes) = cardContent(records[index])
++        collectionsDemoInsert(transaction: transaction, peer: recipient, author: account.peerId, text: "Budget, menu and music for the gala. All in here 👇", at: now)
++        let card = collectionsDemoInsert(transaction: transaction, peer: recipient, author: account.peerId, text: text, at: now + 1, attributes: attributes)
++        records[index].cards.append(card)
++        startCollectionScene(transaction, scene: 2)
++        transaction.setKeychainEntry(try! JSONEncoder().encode(records), forKey: collectionsDemoKey)
++        return true
++    }
++}
++
++private let sceneKey = "collections-scene"
++private var pendingScene: DispatchWorkItem?
++
++private func startCollectionScene(_ transaction: Transaction, scene: UInt8) {
++    transaction.setKeychainEntry(Data([scene, 0]), forKey: sceneKey)
++}
++
++// Persist the next line so reopening a chat cannot duplicate a reply.
++func playNextCollectionLine(_ account: Account) {
++    dispatchPrecondition(condition: .onQueue(.main))
++    pendingScene?.cancel()
++    let work = DispatchWorkItem {
++        let _ = (account.postbox.transaction { transaction -> Bool in
++            typealias P = CollectionsDemoPeers
++            typealias Line = (PeerId, PeerId, String, String?)
++            let scenes: [[Line]] = [
++                [
++                    (P.finance, P.ryan, "", nil),
++                    (P.finance, P.emma, "Hey everyone! 👋", nil),
++                    (P.finance, P.ryan, "Can we budget for 80?", nil),
++                    (P.finance, P.emma, "", "Gala Budget.pdf"),
++                    (P.finance, P.emma, "I’ve updated it for 80 guests. We’ve got room for a few more.", nil),
++                    (P.finance, P.james, "We’ve already got 56 guests booked, so that sounds about right.", nil),
++                    (P.finance, P.james, "Six courses, dessert after midnight. Wine pairing is extra.", nil),
++                    (P.finance, P.ryan, "And the music?", nil),
++                    (P.finance, P.emma, "", "Jazz Trio.pdf"),
++                    (P.finance, P.emma, "The trio can play until midnight. Our playlist after that?", nil),
++                    (P.finance, P.ryan, "Great. I’ll put the budget, menu and music in one collection.", nil)
++                ], [
++                    (P.finance, P.emma, "Oh nice, everything’s in one place!", nil),
++                    (P.finance, P.ryan, "Send it to Michael for approval?", nil),
++                    (P.finance, P.james, "Go for it!", nil)
++                ], [
++                    (P.approvals, P.michael, "Looks good. Budget approved 👍", nil),
++                    (P.approvals, P.michael, "Can you add the decor proposal too?", nil),
++                    (P.finance, P.ryan, "Michael approved it 🎉 Just needs the decor proposal added.", nil),
++                    (P.finance, P.james, "Perfect timing. It just came through.", "Decor Proposal.pdf")
++                ], [
++                    (P.approvals, P.ryan, "Decor’s in the same collection now.", nil),
++                    (P.approvals, P.michael, "Perfect. Let’s go ahead! 🎉", nil)
++                ]
++            ]
++            let cursor = transaction.keychainEntryForKey(sceneKey) ?? Data([0, 0])
++            let scene = Int(cursor[0])
++            let index = Int(cursor[1])
++            guard scenes.indices.contains(scene), scenes[scene].indices.contains(index) else { return false }
++            let (peer, author, text, file) = scenes[scene][index]
++            var media: [Media] = []
++            if let file {
++                media.append(collectionsDemoPDF(postbox: account.postbox, name: file, fileId: Int64(9200000 + scene * 100 + index)))
++            } else if text.isEmpty {
++                media.append(TelegramMediaAction(action: .addedMembers(peerIds: [P.emma])))
++            }
++            collectionsDemoInsert(transaction: transaction, peer: peer, author: author, text: text, at: Int32(Date().timeIntervalSince1970), media: media)
++            transaction.setKeychainEntry(Data([UInt8(scene), UInt8(index + 1)]), forKey: sceneKey)
++            return index + 1 < scenes[scene].count
++        } |> deliverOnMainQueue).startStandalone(next: { more in
++            if more { playNextCollectionLine(account) }
++        })
++    }
++    pendingScene = work
++    DispatchQueue.main.asyncAfter(deadline: .now() + 1.15, execute: work)
++}
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift
+index 7feca91713dd0f921c592c1fe53338911f510605..c432e27579e3364b8852ae511414f5b744852c68 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift
+@@ -1335,6 +1335,26 @@ public extension TelegramEngine {
+             return _internal_getMessagesFactCheck(account: self.account, messageIds: messageIds)
+         }
+         
++        public func playCollectionScene() {
++            if isOfflineDemoEnabled { playNextCollectionLine(self.account) }
++        }
++
++        public func demoMessageCollections() -> Signal<[DemoMessageCollection], NoError> {
++            return _internal_demoMessageCollections(account: self.account)
++        }
++
++        public func saveDemoMessageCollection(source: EnginePeer.Id, ids: [EngineMessage.Id], title: String, existing: UUID?, passwordMode: Bool = false, viewerIds: [EnginePeer.Id] = []) -> Signal<DemoMessageCollection?, NoError> {
++            return _internal_saveDemoMessageCollection(account: self.account, source: source, ids: ids, title: title, existing: existing, passwordMode: passwordMode, viewerIds: viewerIds)
++        }
++
++        public func editDemoCollectionAccess(id: UUID, passwordMode: Bool, viewerIds: [EnginePeer.Id]) -> Signal<DemoMessageCollection?, NoError> {
++            return _internal_editDemoCollectionAccess(account: self.account, id: id, passwordMode: passwordMode, viewerIds: viewerIds)
++        }
++
++        public func shareDemoMessageCollection(id: UUID, recipient: EnginePeer.Id) -> Signal<Bool, NoError> {
++            return _internal_shareDemoMessageCollection(account: self.account, id: id, recipient: recipient)
++        }
++
+         /// Debug: inserts `posts` into `peerId` as local widget messages (each post, then its photos), returning how many
+         /// messages were added.
+         public func debugInsertLocalWidgetMessages(peerId: EnginePeer.Id, posts: [EngineLocalWidgetPost]) -> Signal<Int, NoError> {
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/UpdatePinnedMessage.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/UpdatePinnedMessage.swift
+index 7be9b02ef6433f59fcd5656b469062d141dfbc0f..064e04eca628cecd562830ac7a424386c5936cce 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/UpdatePinnedMessage.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/UpdatePinnedMessage.swift
+@@ -15,6 +15,38 @@ public enum PinnedMessageUpdate {
+ }
+ 
+ func _internal_requestUpdatePinnedMessage(account: Account, peerId: PeerId, update: PinnedMessageUpdate) -> Signal<Void, UpdatePinnedMessageError> {
++    if isOfflineDemoEnabled {
++        let id: MessageId
++        let pin: Bool
++        switch update {
++        case let .pin(messageId, _, _):
++            id = messageId
++            pin = true
++        case let .clear(messageId):
++            id = messageId
++            pin = false
++        }
++        guard peerId == CollectionsDemoPeers.finance, id.peerId == peerId else { return .fail(.generic) }
++        return account.postbox.transaction { transaction in
++            transaction.updateMessage(id, update: { message in
++                var tags = message.tags
++                if pin {
++                    tags.insert(.pinned)
++                } else {
++                    tags.remove(.pinned)
++                }
++                return .update(StoreMessage(id: id, customStableId: nil, globallyUniqueId: message.globallyUniqueId, groupingKey: message.groupingKey, threadId: message.threadId, timestamp: message.timestamp, flags: StoreMessageFlags(message.flags), tags: tags, globalTags: message.globalTags, localTags: message.localTags, forwardInfo: message.forwardInfo.flatMap(StoreMessageForwardInfo.init), authorId: message.author?.id, text: message.text, attributes: message.attributes, media: message.media))
++            })
++            transaction.updatePeerCachedData(peerIds: [peerId], update: { _, data in
++                let current = data as? CachedGroupData ?? CachedGroupData()
++                if pin || current.pinnedMessageId == id {
++                    return current.withUpdatedPinnedMessageId(pin ? id : nil)
++                }
++                return current
++            })
++        }
++        |> mapError { _ -> UpdatePinnedMessageError in }
++    }
+     return account.postbox.transaction { transaction -> (Peer?, CachedPeerData?) in
+         return (transaction.getPeer(peerId), transaction.getPeerCachedData(peerId: peerId))
+     }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageSelectionInputPanelNode/Sources/ChatMessageSelectionInputPanelNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageSelectionInputPanelNode/Sources/ChatMessageSelectionInputPanelNode.swift
+index a0baaec7ab7e769842ff37344b710c832ab65164..4bb910830af349fa09a0240fdc30526f72b4906e 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageSelectionInputPanelNode/Sources/ChatMessageSelectionInputPanelNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageSelectionInputPanelNode/Sources/ChatMessageSelectionInputPanelNode.swift
+@@ -123,6 +123,10 @@ private final class GlassButtonView: UIView {
+         }
+     }
+     
++    func setSymbol(_ name: String) {
++        self.iconView.image = UIImage(systemName: name)?.withRenderingMode(.alwaysTemplate)
++    }
++
+     /// The source for a context menu this button opens: its glass, which morphs into the menu.
+     var menuSourceView: UIView {
+         return self.backgroundView
+@@ -190,6 +194,8 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
+     private let shareButton: GlassButtonView
+     private let tagButton: GlassButtonView
+     private let tagEditButton: GlassButtonView
++    private var addToCurrent: UIButton?
++    private let collectionButton: GlassButtonView
+     
+     private let reactionOverlayContainer: ChatMessageSelectionInputPanelNodeViewForOverlayContent
+     
+@@ -246,6 +252,12 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
+         self.tagEditButton.isAccessibilityElement = true
+         self.tagEditButton.accessibilityLabel = strings.VoiceOver_MessageSelectionButtonTag
+         
++        self.collectionButton = GlassButtonView()
++        self.collectionButton.setSymbol("rectangle.stack.badge.plus")
++        self.collectionButton.isAccessibilityElement = true
++        self.collectionButton.accessibilityLabel = "Add to Collection"
++        self.collectionButton.isHidden = true
++
+         self.reactionOverlayContainer = ChatMessageSelectionInputPanelNodeViewForOverlayContent()
+         
+         super.init()
+@@ -256,6 +268,8 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
+         self.view.addSubview(self.shareButton)
+         self.view.addSubview(self.tagButton)
+         self.view.addSubview(self.tagEditButton)
++        self.view.addSubview(self.collectionButton)
++        self.collectionButton.button.addTarget(self, action: #selector(self.collectionButtonPressed), for: .touchUpInside)
+         
+         self.viewForOverlayContent = self.reactionOverlayContainer
+         
+@@ -321,6 +335,11 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
+         }
+     }
+     
++    @objc private func collectionButtonPressed() {
++        guard let actions = self.actions, actions.options.contains(.forward), !actions.isCopyProtected else { return }
++        self.interfaceInteraction?.addSelectedMessagesToCollection?()
++    }
++
+     @objc private func shareButtonPressed() {
+         if let _ = self.presentationInterfaceState?.renderedPeer?.peer as? TelegramSecretChat {
+             return
+@@ -532,7 +551,7 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
+             tagButton = self.tagEditButton
+         }
+         
+-        let buttons: [GlassButtonView]
++        var buttons: [GlassButtonView]
+         if self.reportButton.isHidden {
+             if let tagButton {
+                 buttons = [
+@@ -584,6 +603,12 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
+             }
+         }
+         
++        self.collectionButton.isHidden = self.peerMedia || self.interfaceInteraction?.addSelectedMessagesToCollection == nil
++        self.collectionButton.isEnabled = self.actions.map { $0.options.contains(.forward) && !$0.isCopyProtected } ?? false
++        if !self.collectionButton.isHidden {
++            buttons.insert(self.collectionButton, at: max(0, buttons.count - 2))
++        }
++
+         let buttonSize = CGSize(width: 40.0, height: 40.0)
+         
+         let availableWidth = width - leftInset - rightInset
+@@ -603,6 +628,28 @@ public final class ChatMessageSelectionInputPanelNode: ChatInputPanelNode {
+             offset += buttonSize.width + spacing
+         }
+         
++        if self.interfaceInteraction?.isAddingToCollection?() == true {
++            for other in buttons { other.isHidden = true }
++            let count = interfaceState.interfaceState.selectionState?.selectedIds.count ?? 0
++            let add = self.addToCurrent ?? UIButton(type: .system)
++            if self.addToCurrent == nil {
++                self.addToCurrent = add
++                add.addTarget(self, action: #selector(self.collectionButtonPressed), for: .touchUpInside)
++                self.view.addSubview(add)
++            }
++            add.frame = CGRect(x: (width - 210) / 2, y: 0, width: 210, height: 40)
++            add.backgroundColor = UIColor.systemBlue
++            add.layer.cornerRadius = 20
++            add.setTitleColor(.white, for: .normal)
++            add.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
++            add.isEnabled = count > 0
++            add.alpha = count > 0 ? 1 : 0.6
++            add.setTitle(count == 0 ? "Select Messages" : "Add \(count) Message\(count == 1 ? "" : "s")", for: .normal)
++        } else if let add = self.addToCurrent {
++            add.removeFromSuperview()
++            self.addToCurrent = nil
++            for other in buttons { other.isHidden = false }
++        }
+         if let reactionContextNode = self.reactionOverlayContainer.reactionContextNode, let tagButton {
+             let isFirstTime = reactionContextNode.bounds.isEmpty
+             
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift
+index 6ef950d48df0041eaae51a43680ac600aa3e9099..6c111246e76eb1483d8697f17de8edc5664e60e6 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift
+@@ -59,6 +59,8 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
+     public final class ContainerNode: ASDisplayNode {
+     }
+     
++    private var collectionPreview: UIView?
++    private var collectionLink: String?
+     private let containerNode: ContainerNode
+     private let textNode: InteractiveTextNodeWithEntities
+ 
+@@ -220,7 +222,16 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
+         let previousGlyphCount = self.textNode.textNode.cachedLayout?.attributedString?.length ?? 0
+         
+         return { [weak self] item, layoutConstants, _, _, _, _ in
+-            let contentProperties = ChatMessageBubbleContentProperties(hidesSimpleAuthorHeader: false, headerSpacing: 0.0, hidesBackground: .never, forceFullCorners: false, forceAlignment: .none)
++            let previewLink: String? = {
++                guard isOfflineDemoEnabled, item.message.text.contains("Open Collection") else { return nil }
++                for case let attr as TextEntitiesMessageAttribute in item.message.attributes {
++                    for entity in attr.entities {
++                        if case let .TextUrl(url) = entity.type, url.hasPrefix("tg://demo-collection/") { return url }
++                    }
++                }
++                return nil
++            }()
++            let contentProperties = ChatMessageBubbleContentProperties(hidesSimpleAuthorHeader: previewLink != nil, headerSpacing: 0.0, hidesBackground: previewLink == nil ? .never : .always, forceFullCorners: false, forceAlignment: .none)
+             
+             return (contentProperties, nil, CGFloat.greatestFiniteMagnitude, { [weak self] constrainedSize, position in
+                 var topInset: CGFloat = 0.0
+@@ -732,14 +743,14 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
+                     }
+                     
+                     let dateLayoutInput: ChatMessageDateAndStatusNode.LayoutInput
+-                    dateLayoutInput = .trailingContent(contentWidth: trailingWidthToMeasure, reactionSettings: ChatMessageDateAndStatusNode.TrailingReactionSettings(displayInline: shouldDisplayInlineDateReactions(message: EngineMessage(item.message), isPremium: item.associatedData.isPremium, forceInline: item.associatedData.forceInlineReactions), preferAdditionalInset: false))
++                    dateLayoutInput = .trailingContent(contentWidth: previewLink == nil ? trailingWidthToMeasure : nil, reactionSettings: ChatMessageDateAndStatusNode.TrailingReactionSettings(displayInline: shouldDisplayInlineDateReactions(message: EngineMessage(item.message), isPremium: item.associatedData.isPremium, forceInline: item.associatedData.forceInlineReactions), preferAdditionalInset: false))
+                     
+                     statusSuggestedWidthAndContinue = statusLayout(ChatMessageDateAndStatusNode.Arguments(
+                         context: item.context,
+                         presentationData: item.presentationData,
+                         edited: edited && !item.presentationData.isPreview,
+                         impressionCount: !item.presentationData.isPreview ? viewCount : nil,
+-                        dateText: dateText,
++                        dateText: previewLink != nil && message.text.hasSuffix(" · Updated just now") ? "updated " + dateText : dateText,
+                         type: statusType,
+                         layoutInput: dateLayoutInput,
+                         constrainedSize: textConstrainedSize,
+@@ -782,10 +793,14 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
+                 let sideInsets = layoutConstants.text.bubbleInsets.left + layoutConstants.text.bubbleInsets.right
+                 suggestedBoundingWidth += sideInsets
+                 
++                if previewLink != nil { suggestedBoundingWidth = min(298, constrainedSize.width) }
++                let previewIncoming = incoming
+                 return (suggestedBoundingWidth, { [weak self] boundingWidth in
+                     var boundingSize: CGSize
+                     
+-                    let statusSizeAndApply = statusSuggestedWidthAndContinue?.1(boundingWidth - sideInsets)
++                    // The stack is 8pt wider than its face. Keep the date and checks inside the face.
++                    let statusWidth = previewLink == nil ? boundingWidth - sideInsets : min(290, boundingWidth - 8) - 20
++                    let statusSizeAndApply = statusSuggestedWidthAndContinue?.1(statusWidth)
+                     
+                     boundingSize = textFrameWithoutInsets.size
+                     if let statusSizeAndApply = statusSizeAndApply, !hasDraft {
+@@ -796,9 +811,20 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
+                     
+                     boundingSize.height += topInset + bottomInset
+                     
++                    if previewLink != nil { boundingSize = CGSize(width: boundingWidth, height: 154) }
+                     return (boundingSize, { [weak self] animation, synchronousLoads, itemApply in
+                         if let strongSelf = self {
+                             strongSelf.item = item
++                            strongSelf.collectionPreview?.removeFromSuperview()
++                            strongSelf.collectionPreview = nil
++                            strongSelf.collectionLink = previewLink
++                            strongSelf.containerNode.isHidden = previewLink != nil
++                            if previewLink != nil {
++                                let colors = item.presentationData.theme.wallpaper.hasWallpaper ? messageTheme.bubble.withWallpaper : messageTheme.bubble.withoutWallpaper
++                                let v = makeCollectionPreview(item.message.text, width: boundingWidth, incoming: previewIncoming, face: colors.fill.first ?? messageTheme.mediaPlaceholderColor, primary: messageTheme.primaryTextColor, secondary: messageTheme.secondaryTextColor, tint: messageTheme.accentTextColor)
++                                strongSelf.collectionPreview = v
++                                strongSelf.view.insertSubview(v, at: 0)
++                            }
+                             if let updatedCachedChatMessageText = updatedCachedChatMessageText {
+                                 strongSelf.cachedChatMessageText = updatedCachedChatMessageText
+                             }
+@@ -931,7 +957,12 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
+                             
+                             if let statusSizeAndApply {
+                                 let statusNode = statusSizeAndApply.1(strongSelf.statusNode == nil ? .None : animation)
+-                                let statusFrame = CGRect(origin: CGPoint(x: textFrameWithoutInsets.minX, y: textFrameWithoutInsets.maxY), size: statusSizeAndApply.0)
++                                let statusFrame: CGRect
++                                if let preview = strongSelf.collectionPreview {
++                                    statusFrame = CGRect(x: preview.frame.minX + 10, y: preview.frame.maxY - 9 - statusSizeAndApply.0.height, width: statusSizeAndApply.0.width, height: statusSizeAndApply.0.height)
++                                } else {
++                                    statusFrame = CGRect(origin: CGPoint(x: textFrameWithoutInsets.minX, y: textFrameWithoutInsets.maxY), size: statusSizeAndApply.0)
++                                }
+                                 
+                                 if strongSelf.statusNode !== statusNode {
+                                     strongSelf.statusNode?.removeFromSupernode()
+@@ -1158,6 +1189,9 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
+     }
+ 
+     override public func tapActionAtPoint(_ point: CGPoint, gesture: TapLongTapOrDoubleTapGesture, isEstimating: Bool) -> ChatMessageBubbleContentTapAction {
++        if case .tap = gesture, let link = self.collectionLink {
++            return ChatMessageBubbleContentTapAction(content: .url(ChatMessageBubbleContentTapAction.Url(url: link, concealed: false)))
++        }
+         if case .tap = gesture {
+         } else {
+             if let item = self.item, let subject = item.associatedData.subject, case .messageOptions = subject {
+@@ -1973,3 +2007,82 @@ extension ChatMessageTextBubbleContentNode: ChatMessageQuoteSourceContentNode {
+         return EngineMessageReplyQuote(text: trimmedText.string, offset: textSelection.offset, entities: trimmedText.entities, media: nil)
+     }
+ }
++
++public func demoCollectionStackIcon(size: CGFloat, color: UIColor) -> UIImage {
++    return UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { ctx in
++        let c = ctx.cgContext
++        c.scaleBy(x: size / 21, y: size / 21)
++        c.setLineCap(.round)
++        c.setLineWidth(1.65)
++        c.setStrokeColor(color.cgColor)
++        c.move(to: CGPoint(x: 4.4, y: 7.8))
++        c.addLine(to: CGPoint(x: 4.4, y: 6.3))
++        c.addArc(tangent1End: CGPoint(x: 4.4, y: 4.375), tangent2End: CGPoint(x: 6.4, y: 4.375), radius: 1.9)
++        c.addLine(to: CGPoint(x: 14.6, y: 4.375))
++        c.addArc(tangent1End: CGPoint(x: 16.6, y: 4.375), tangent2End: CGPoint(x: 16.6, y: 6.4), radius: 1.9)
++        c.addLine(to: CGPoint(x: 16.6, y: 7.8))
++        c.addPath(UIBezierPath(roundedRect: CGRect(x: 2.625, y: 7.875, width: 15.75, height: 9.625), cornerRadius: 2).cgPath)
++        c.move(to: CGPoint(x: 7.875, y: 11.375))
++        c.addLine(to: CGPoint(x: 13.125, y: 11.375))
++        c.strokePath()
++    }
++}
++
++public let demoCollectionPreviewTag = 82914
++public let demoCollectionSummaryTag = 82915
++
++public func makeCollectionPreview(_ text: String, width: CGFloat, incoming: Bool, face: UIColor, primary: UIColor, secondary: UIColor, tint: UIColor) -> UIView {
++    let w = min(290, width - 8)
++    let v = UIView(frame: CGRect(x: incoming ? 8 : width - w - 8, y: 2, width: w, height: 152))
++    v.isUserInteractionEnabled = false
++    v.tag = demoCollectionPreviewTag
++    let parts = text.components(separatedBy: "\n")
++    for n in [2, 1, 0] {
++        let inset = CGFloat(n) * 10
++        let sheet = UIView(frame: CGRect(x: inset, y: n == 2 ? 0 : n == 1 ? 8 : 17, width: w - inset * 2, height: n == 0 ? 135 : 42))
++        sheet.backgroundColor = face.withAlphaComponent(n == 2 ? 0.46 : n == 1 ? 0.7 : 1)
++        sheet.layer.cornerRadius = n == 0 ? 18 : 12
++        v.addSubview(sheet)
++    }
++    let tail = UIBezierPath()
++    tail.move(to: CGPoint(x: w - 19, y: 152))
++    tail.addLine(to: CGPoint(x: w - 6, y: 132))
++    tail.addLine(to: CGPoint(x: w, y: 132))
++    tail.addQuadCurve(to: CGPoint(x: w + 8, y: 152), controlPoint: CGPoint(x: w, y: 149))
++    tail.addQuadCurve(to: CGPoint(x: w - 7, y: 148), controlPoint: CGPoint(x: w - 2, y: 152))
++    tail.close()
++    if incoming { tail.apply(CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: w, ty: 0)) }
++    let shape = CAShapeLayer()
++    shape.path = tail.cgPath
++    shape.fillColor = face.cgColor
++    v.layer.insertSublayer(shape, at: 0)
++    @discardableResult func label(_ text: String, _ rect: CGRect, _ size: CGFloat, _ weight: UIFont.Weight, _ color: UIColor) -> UILabel {
++        let l = UILabel(frame: rect)
++        l.font = .systemFont(ofSize: size, weight: weight)
++        l.text = text
++        l.textColor = color
++        v.addSubview(l)
++        return l
++    }
++    let icon = UIImageView(frame: CGRect(x: 10, y: 27, width: 35, height: 35))
++    icon.backgroundColor = tint.withAlphaComponent(0.1)
++    icon.layer.cornerRadius = 12
++    icon.image = demoCollectionStackIcon(size: 21, color: tint)
++    icon.contentMode = .center
++    v.addSubview(icon)
++    if incoming, text.hasPrefix("🔒"), #available(iOS 13.0, *) {
++        let lock = UIImageView(frame: CGRect(x: w - 24, y: 27, width: 12, height: 14))
++        lock.tintColor = secondary
++        lock.image = UIImage(systemName: "lock.fill")
++        lock.contentMode = .scaleAspectFit
++        v.addSubview(lock)
++    }
++    label(parts[0].replacingOccurrences(of: "🔒", with: ""), CGRect(x: 55, y: 27, width: w - (incoming ? 84 : 65), height: 22), 17, .semibold, primary)
++    label(parts.count > 1 ? parts[1] : "", CGRect(x: 55, y: 50, width: w - 65, height: 17), 13, .regular, secondary).tag = demoCollectionSummaryTag
++    let open = label("Open Collection", CGRect(x: 10, y: 81, width: w - 20, height: 42), 15, .medium, tint)
++    open.textAlignment = .center
++    open.clipsToBounds = true
++    open.layer.cornerRadius = 12
++    open.backgroundColor = tint.withAlphaComponent(0.1)
++    return v
++}
+diff --git a/submodules/TelegramUI/Sources/AppDelegate.swift b/submodules/TelegramUI/Sources/AppDelegate.swift
+index 6444271d57e366de89bc3974befc5873eccec2cc..9403675f4374386bbfe8a377af75065278fe3a65 100644
+--- a/submodules/TelegramUI/Sources/AppDelegate.swift
++++ b/submodules/TelegramUI/Sources/AppDelegate.swift
+@@ -308,7 +308,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+         let appGroupName = "group.\(baseAppBundleId)"
+ 
+         let configuration = URLSessionConfiguration.background(withIdentifier: identifier)
+-        configuration.sharedContainerIdentifier = appGroupName
++        configuration.sharedContainerIdentifier = isOfflineDemoEnabled ? nil : appGroupName
+         configuration.isDiscretionary = false
+         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
+         self.urlSessions.append(session)
+@@ -564,7 +564,13 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+         try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService), privateAccessGroup: {
+             BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)
+         })
+-        let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
++        let maybeAppGroupUrl: URL?
++        if isOfflineDemoEnabled && baseAppBundleId == "org.shumdemo.Telegram" {
++            // Personal-team lab builds use their own sandbox and do not embed app extensions.
++            maybeAppGroupUrl = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
++        } else {
++            maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
++        }
+         
+         let buildConfig = BuildConfig(baseAppBundleId: baseAppBundleId)
+         self.buildConfig = buildConfig
+@@ -710,14 +716,16 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+         let isUITest = CommandLine.arguments.contains("--ui-test")
+ 
+         let rootPath: String
+-        if isUITest {
++        if isOfflineDemoEnabled {
++            rootPath = rootPathForBasePath(appGroupUrl.path + "/telegram-offline-demo-data-v2")
++        } else if isUITest {
+             let testDataPath = appGroupUrl.path + "/telegram-ui-tests-data"
+             let _ = try? FileManager.default.removeItem(atPath: testDataPath)
+             rootPath = rootPathForBasePath(testDataPath)
+         } else {
+             rootPath = rootPathForBasePath(appGroupUrl.path)
+         }
+-        if !isUITest {
++        if !isUITest && !isOfflineDemoEnabled {
+             performAppGroupUpgrades(appGroupPath: appGroupUrl.path, rootPath: rootPath)
+         }
+         
+@@ -1119,7 +1127,11 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+             }
+         }
+         
+-        let sharedContextSignal = currentPresentationDataAndSettings(accountManager: accountManager, systemUserInterfaceStyle: systemUserInterfaceStyle)
++        let prepareLocalAccount: Signal<Void, NoError> = isOfflineDemoEnabled ? prepareOfflineDemo(accountManager: accountManager, rootPath: rootPath, encryptionParameters: encryptionParameters) : .single(())
++        let sharedContextSignal = prepareLocalAccount
++        |> mapToSignal { _ in
++            return currentPresentationDataAndSettings(accountManager: accountManager, systemUserInterfaceStyle: systemUserInterfaceStyle)
++        }
+         |> map { initialPresentationDataAndSettings -> (AccountManager, InitialPresentationDataAndSettings) in
+             return (accountManager, initialPresentationDataAndSettings)
+         }
+@@ -1842,7 +1854,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+             if case .internal = context.sharedContext.applicationBindings.appBuildType {
+                 defaultAutoBenchmarkReflectors = true
+             }
+-            if context.sharedContext.immediateExperimentalUISettings.autoBenchmarkReflectors ?? defaultAutoBenchmarkReflectors {
++            if !isOfflineDemoEnabled && (context.sharedContext.immediateExperimentalUISettings.autoBenchmarkReflectors ?? defaultAutoBenchmarkReflectors) {
+                 reflectorBenchmarkDisposable.set((context.sharedContext.applicationBindings.applicationInForeground
+                 |> distinctUntilChanged
+                 |> deliverOnMainQueue).startStrict(next: { value in
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerDemoCollections.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerDemoCollections.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..4abc81823f1effdf3c5eee43fd479e404442595c
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/Chat/ChatControllerDemoCollections.swift
+@@ -0,0 +1,1139 @@
++import Foundation
++import UIKit
++import AccountContext
++import AlertUI
++import ContactListUI
++import Display
++import PresentationDataUtils
++import ChatMessageItemView
++import ChatMessageTextBubbleContentNode
++import SwiftSignalKit
++import TelegramCore
++import TelegramPresentationData
++import TextFormat
++
++extension ChatControllerImpl {
++    private var collectionHost: UIView {
++        return self.effectiveNavigationController?.view ?? self.view
++    }
++
++    func presentAddToDemoCollection() {
++        guard isOfflineDemoEnabled, case let .peer(peer) = self.chatLocation, peer == CollectionsDemoPeers.finance,
++              let ids = self.presentationInterfaceState.interfaceState.selectionState?.selectedIds, !ids.isEmpty else { return }
++        guard #available(iOS 15.0, *) else { return }
++        let sorted = ids.sorted { $0.id < $1.id }
++        let add: (DemoMessageCollection) -> Void = { [weak self] target in
++            self?.saveDemoCollection(peer: peer, ids: sorted, title: target.title, existing: target)
++        }
++        if let target = self.demoCollectionTarget { add(target); return }
++        let _ = (self.context.engine.messages.demoMessageCollections() |> deliverOnMainQueue).startStandalone(next: { [weak self] records in
++            guard let self else { return }
++            let collections = records.reversed().filter { $0.source == peer }
++            let create = { [weak self] in
++                guard let self else { return }
++                let title = collections.isEmpty ? "New Year’s Gala" : ""
++                CollectionSheet.configure(on: self.collectionHost, title: title, count: sorted.count, select: self.peoplePicker) { [weak self] title, password, viewers in
++                    self?.saveDemoCollection(peer: peer, ids: sorted, title: title, existing: nil, password: password, viewers: viewers)
++                }
++            }
++            if collections.isEmpty { create(); return }
++            CollectionSheet.destination(on: self.collectionHost, collections: collections, create: create, add: add)
++        })
++    }
++
++    private var peoplePicker: ([EnginePeer.Id], @escaping ([EnginePeer.Id]) -> Void) -> Void {
++        return { [weak self] selection, apply in
++            guard let self else { return }
++            let _ = (self.context.engine.data.get(EngineDataList(selection.map(TelegramEngine.EngineData.Item.Peer.Peer.init(id:))))
++            |> deliverOnMainQueue).startStandalone(next: { [weak self] peers in
++                guard let self, #available(iOS 15.0, *),
++                      self.view.window != nil else { return }
++                let sheets = self.collectionHost.subviews.compactMap { $0 as? CollectionSheet }
++                guard !sheets.isEmpty else { return }
++                let params = ContactMultiselectionControllerParams(
++                    context: self.context, updatedPresentationData: self.updatedPresentationData,
++                    title: "Who Can Open", mode: .peerSelection(searchChatList: false, searchGroups: false, searchChannels: false),
++                    filters: [.excludeSelf, .excludeBots], alwaysEnabled: true,
++                    initialSelectedPeers: peers.compactMap { $0 }
++                )
++                let picker = ContactMultiselectionControllerImpl(params, topPeers: .custom(showSelf: false, selfSubtitle: nil, sections: [
++                    ("This Chat", CollectionsDemoPeers.members, false),
++                    ("Recent", [CollectionsDemoPeers.michael], false)
++                ]))
++                let _ = (picker.result |> take(1) |> deliverOnMainQueue).startStandalone(next: { [weak picker] result in
++                    guard case let .result(ids, _) = result else { return }
++                    apply(ids.compactMap { if case let .peer(id) = $0 { return id }; return nil })
++                    picker?.dismiss()
++                })
++                // Keep the draft under Telegram's modal navigation stack, including during swipe-to-cancel.
++                for sheet in sheets { self.view.addSubview(sheet) }
++                picker.didDisappear = { [weak self] in
++                    guard let self else { return }
++                    for sheet in sheets where sheet.superview === self.view {
++                        self.collectionHost.addSubview(sheet)
++                    }
++                }
++                picker.navigationPresentation = .modal
++                self.push(picker)
++            })
++        }
++    }
++
++    private func editDemoAccess(on host: UIView, _ collection: DemoMessageCollection, apply: @escaping (DemoMessageCollection) -> Void) {
++        guard #available(iOS 15.0, *) else { return }
++        CollectionSheet.configure(on: host, title: collection.title, count: collection.items.count, editing: collection, select: self.peoplePicker) { [weak self] _, password, viewers in
++            guard let self else { return }
++            let _ = (self.context.engine.messages.editDemoCollectionAccess(id: collection.id, passwordMode: password != nil, viewerIds: viewers)
++            |> deliverOnMainQueue).startStandalone(next: { updated in
++                guard let updated else { return }
++                demoPasswords[updated.id] = password
++                apply(updated)
++            })
++        }
++    }
++
++    private func saveDemoCollection(peer: EnginePeer.Id, ids: [EngineMessage.Id], title: String, existing: DemoMessageCollection?, password: String? = nil, viewers: [EnginePeer.Id] = []) {
++        guard self.presentationInterfaceState.interfaceState.selectionState?.selectedIds == Set(ids) else { return }
++        let persist: (@escaping (DemoMessageCollection?) -> Void) -> Void = { [weak self] complete in
++            guard let self else { complete(nil); return }
++            let _ = (self.context.engine.messages.saveDemoMessageCollection(source: peer, ids: ids, title: title, existing: existing?.id, passwordMode: password != nil, viewerIds: viewers)
++            |> deliverOnMainQueue).startStandalone(next: complete)
++        }
++        let finish: (DemoMessageCollection?) -> Void = { [weak self] collection in
++            guard let self else { return }
++            guard let collection else {
++                self.showDemoCollectionAlert(title: "Can’t Add Messages", text: "The selection includes messages that can no longer be shared.", actions: [TextAlertAction(type: .defaultAction, title: "OK", action: {})])
++                return
++            }
++            if let password { demoPasswords[collection.id] = password }
++            self.demoCollectionTarget = nil
++            self.updateChatPresentationInterfaceState(animated: true, interactive: true, { $0.updatedInterfaceState { $0.withoutSelectionState() } })
++            if existing == nil { self.scrollToEndOfHistory() }
++            self.context.engine.messages.playCollectionScene()
++            if existing != nil { self.presentDemoCollection(collection) }
++        }
++        self.foldMessages(Set(ids), title: title, existing: existing, persist: persist, finish: finish)
++    }
++
++    func openDemoCollectionLink(_ url: String, from messageId: EngineMessage.Id?) -> Bool {
++        let prefix = "tg://demo-collection/"
++        guard isOfflineDemoEnabled, let messageId, url.hasPrefix(prefix),
++              let id = UUID(uuidString: String(url.dropFirst(prefix.count))) else { return false }
++        let _ = (self.context.engine.messages.demoMessageCollections() |> deliverOnMainQueue).startStandalone(next: { [weak self] collections in
++            if let collection = collections.first(where: { $0.id == id && $0.containsCard(messageId) }) {
++                self?.presentDemoCollection(collection)
++            }
++        })
++        return true
++    }
++
++    func presentDemoCollectionsSearch(query: String) {
++        guard #available(iOS 15.0, *), case let .peer(peer) = self.chatLocation else { return }
++        self.chatDisplayNode.dismissInput()
++        let _ = (self.context.engine.messages.demoMessageCollections() |> deliverOnMainQueue).startStandalone(next: { [weak self] records in
++            guard let self else { return }
++            CollectionSheet.search(on: self.collectionHost, collections: records.reversed().filter { $0.hasCard(in: peer) }, query: query) { [weak self] entry in
++                self?.presentDemoCollection(entry)
++            }
++        })
++    }
++
++    private func presentDemoCollection(_ collection: DemoMessageCollection) {
++        guard #available(iOS 15.0, *) else { return }
++        let author: Bool
++        if case .peer(CollectionsDemoPeers.finance) = self.chatLocation { author = true } else { author = false }
++        let show = { [weak self] in
++            guard let self else { return }
++            let ids = collection.items.map { $0.id }
++            let _ = (self.context.engine.data.get(
++                EngineDataList(ids.map(TelegramEngine.EngineData.Item.Messages.Message.init(id:)))
++            ) |> deliverOnMainQueue).startStandalone(next: { [weak self] messages in
++                guard let self, self.view.window != nil else { return }
++                let presentation = self.presentationData
++                let metadata = messages.map { message -> CollectionSheet.MessageMetadata in
++                    guard let message else { return .init(time: "", fileSize: "") }
++                    var timestamp = time_t(message.timestamp)
++                    var parts = tm()
++                    localtime_r(&timestamp, &parts)
++                    let time = stringForShortTimestamp(hours: parts.tm_hour, minutes: parts.tm_min, dateTimeFormat: presentation.dateTimeFormat)
++                    let size = message.media.compactMap { ($0 as? TelegramMediaFile)?.size }.first
++                    let fileSize = size.map { dataSizeString($0, formatting: DataSizeStringFormatting(presentationData: presentation)) } ?? ""
++                    return .init(time: time, fileSize: fileSize)
++                }
++                let wallpaper = self.chatDisplayNode.backgroundNode.view.snapshotView(afterScreenUpdates: false)
++                let theme = presentation.theme.chat.message
++                CollectionSheet.viewer(on: self.collectionHost, wallpaper: wallpaper, collection: collection, author: author, metadata: metadata, outgoingFill: theme.outgoing.bubble.withWallpaper.fill.first ?? .white, incomingDate: theme.incoming.secondaryTextColor, outgoingDate: theme.outgoing.secondaryTextColor, add: { [weak self] in
++                    guard let self else { return }
++                    self.demoCollectionTarget = collection
++                    self.updateChatPresentationInterfaceState(animated: true, interactive: true, { $0.updatedInterfaceState { $0.withUpdatedSelectedMessages([]) }.updatedSearch(nil) })
++                    self.scrollToEndOfHistory()
++                }, share: { [weak self] current in
++                    self?.chooseDemoCollectionRecipient(current)
++                }, edit: { [weak self] host, current, apply in
++                    self?.editDemoAccess(on: host, current, apply: apply)
++                })
++            })
++        }
++        if !author, collection.passwordMode {
++            guard let password = demoPasswords[collection.id] else {
++                self.showDemoCollectionAlert(title: "Demo Session Ended", text: "Create a new password collection to try again.", actions: [TextAlertAction(type: .defaultAction, title: "OK", action: {})])
++                return
++            }
++            CollectionSheet.unlock(on: self.collectionHost, password: password, done: show)
++        } else if !author && !collection.viewerIds.contains(CollectionsDemoPeers.michael) {
++            self.showDemoCollectionAlert(title: "Access Restricted", text: "Ask Ryan to give you access to this collection.", actions: [TextAlertAction(type: .defaultAction, title: "OK", action: {})])
++        } else { show() }
++    }
++
++    private func foldMessages(
++        _ ids: Set<EngineMessage.Id>,
++        title: String,
++        existing: DemoMessageCollection?,
++        persist: @escaping (@escaping (DemoMessageCollection?) -> Void) -> Void,
++        finish: @escaping (DemoMessageCollection?) -> Void
++    ) {
++        guard let host = self.view.window, !UIAccessibility.isReduceMotionEnabled else {
++            persist(finish)
++            return
++        }
++
++        let viewport = host.bounds.inset(by: UIEdgeInsets(top: host.safeAreaInsets.top + 52, left: 0, bottom: host.safeAreaInsets.bottom + 58, right: 0))
++        var sources: [(CGRect, Bool)] = []
++        var visibleCard: CGRect?
++        self.chatDisplayNode.historyNode.forEachItemNode { node in
++            guard let node = node as? ChatMessageItemView, let item = node.item else { return }
++            if ids.contains(item.message.id) {
++                let frame = node.view.convert(node.contentFrame(), to: host)
++                if viewport.contains(frame) && frame.height > 20 {
++                    sources.append((frame, item.message.flags.contains(.Incoming)))
++                }
++            }
++            if existing?.containsCard(item.message.id) == true, let preview = node.view.viewWithTag(demoCollectionPreviewTag) {
++                let frame = preview.convert(preview.bounds, to: host)
++                if viewport.contains(frame) { visibleCard = frame }
++            }
++        }
++
++        let theme = self.presentationData.theme.chat.message.outgoing
++        let fill = theme.bubble.withWallpaper.fill.first ?? .white
++        let width = min(290, viewport.width - 32)
++        let frame = visibleCard ?? CGRect(x: viewport.maxX - width - 16, y: viewport.maxY - 160, width: width, height: 152)
++        let bubbles = sources.sorted { $0.0.midY < $1.0.midY }.prefix(3).compactMap { frame, incoming -> UIView? in
++            guard let view = host.resizableSnapshotView(from: frame, afterScreenUpdates: false, withCapInsets: .zero) else { return nil }
++            view.frame = frame
++            CollectionMotion.clipBubble(view, incoming: incoming)
++            return view
++        }
++        let card = makeCollectionPreview(title + "\n" + (existing?.summary ?? ""), width: width + 8, incoming: false, face: fill, primary: theme.primaryTextColor, secondary: theme.secondaryTextColor, tint: theme.accentTextColor)
++        card.frame = frame
++        let motion = CollectionMotion(frame: host.bounds, bubbles: bubbles, card: card, creating: existing == nil)
++        host.addSubview(motion)
++        var saved: DemoMessageCollection?
++        motion.onImpact = {
++            if saved != nil { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
++        }
++        motion.onEnd = { [weak motion] in
++            finish(saved)
++            UIView.animate(withDuration: 0.13, animations: {
++                motion?.alpha = 0
++            }, completion: { _ in motion?.removeFromSuperview() })
++        }
++        persist { [weak motion] collection in
++            guard let motion else { return }
++            guard let collection else {
++                motion.removeFromSuperview()
++                finish(nil)
++                return
++            }
++            saved = collection
++            motion.committedSummary = collection.summary
++        }
++        motion.play(speed: 1)
++    }
++
++    private func chooseDemoCollectionRecipient(_ collection: DemoMessageCollection) {
++        let selector = self.context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(context: self.context, updatedPresentationData: self.updatedPresentationData, filter: [.onlyWriteable, .excludeDisabled, .doNotSearchMessages, .displayChatListRows]))
++        selector.peerSelected = { [weak self, weak selector] peer, _ in
++            guard let self else { return }
++            guard peer.id == CollectionsDemoPeers.approvals else { return }
++            selector?.dismiss()
++            guard #available(iOS 15.0, *) else { return }
++            DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { [weak self] in
++                guard let self else { return }
++                CollectionSheet.confirm(on: self.collectionHost, collection: collection) { [weak self] in
++                    guard let self else { return }
++                    let _ = (self.context.engine.messages.shareDemoMessageCollection(id: collection.id, recipient: peer.id) |> deliverOnMainQueue).startStandalone(next: { [weak self] success in
++                        guard let self, success, let navigationController = self.effectiveNavigationController else { return }
++                        self.context.engine.messages.playCollectionScene()
++                        self.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: self.context, chatLocation: .peer(peer), keepStack: .always, purposefulAction: {}, peekData: nil, forceOpenChat: true))
++                    })
++                }
++            }
++        }
++        self.push(selector)
++    }
++
++    private func showDemoCollectionAlert(title: String, text: String, actions: [TextAlertAction]) {
++        self.present(textAlertController(context: self.context, updatedPresentationData: self.updatedPresentationData, title: title, text: text, actions: actions, actionLayout: .vertical), in: .window(.root))
++    }
++}
++
++private var demoPasswords: [UUID: String] = [:]
++
++@available(iOS 15.0, *)
++private final class CollectionSheet: UIView {
++    #if DEBUG
++    @objc private func openMotionLab(_ gesture: UILongPressGestureRecognizer) {
++        if gesture.state == .began { CollectionMotionLab.present(on: self) }
++    }
++    #endif
++
++    private weak var closeButton: UIButton?
++    private weak var previousSheet: CollectionSheet?
++
++    private func coverPreviousSheet() {
++        guard let parent = superview as? CollectionSheet else { return }
++        previousSheet = parent
++        shade.backgroundColor = .clear
++        UIView.animate(withDuration: 0.24) {
++            parent.panel.transform = CGAffineTransform(translationX: 0, y: parent.panel.bounds.height)
++        }
++    }
++    private weak var resultList: UIScrollView?
++    let panel = UIView()
++    let shade = UIButton()
++    let blue = UIColor(red: 0, green: 0.53, blue: 1, alpha: 1)
++    var w: CGFloat { bounds.width }
++
++    static func sheet(_ host: UIView, _ title: String, _ height: CGFloat) -> CollectionSheet {
++        let v = CollectionSheet(frame: host.bounds)
++        v.overrideUserInterfaceStyle = .light
++        v.shade.frame = v.bounds
++        v.shade.backgroundColor = UIColor.black.withAlphaComponent(0.35)
++        v.shade.addAction(UIAction { [weak v] _ in v?.close() }, for: .touchUpInside)
++        v.addSubview(v.shade)
++        let h = min(height + host.safeAreaInsets.bottom, host.bounds.height - 60)
++        v.panel.frame = CGRect(x: 0, y: host.bounds.height - h, width: v.w, height: h)
++        v.panel.backgroundColor = .systemGroupedBackground
++        v.panel.layer.cornerRadius = 30
++        v.panel.layer.cornerCurve = .continuous
++        v.panel.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
++        v.addSubview(v.panel)
++        host.addSubview(v)
++        v.label(title, 17, .semibold, .black, CGRect(x: 56, y: 14, width: v.w - 112, height: 40)).textAlignment = .center
++        v.closeButton = v.button("", "xmark", 14, 14, 40, 40) { [weak v] in v?.close() }
++        v.shade.alpha = 0
++        v.panel.transform = CGAffineTransform(translationX: 0, y: h)
++        UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.91, initialSpringVelocity: 0, options: []) {
++            v.panel.transform = .identity
++            v.shade.alpha = 1
++        }
++        NotificationCenter.default.addObserver(v, selector: #selector(v.keyboard(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
++        return v
++    }
++
++    @objc private func keyboard(_ note: Notification) {
++        guard !subviews.contains(where: { $0 is CollectionSheet }),
++              let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
++        let offset = min(max(0, bounds.height - frame.minY), max(0, bounds.height - panel.bounds.height - 58))
++        UIView.animate(withDuration: 0.24) {
++            self.panel.transform = CGAffineTransform(translationX: 0, y: -offset)
++            if let list = self.resultList {
++                list.contentInset.bottom = max(0, self.panel.frame.maxY - frame.minY)
++            }
++        }
++    }
++
++    func close(_ done: @escaping () -> Void = {}) {
++        NotificationCenter.default.removeObserver(self)
++        endEditing(true)
++        isUserInteractionEnabled = false
++        UIView.animate(withDuration: 0.22, animations: {
++            self.panel.transform = CGAffineTransform(translationX: 0, y: self.panel.bounds.height)
++            self.shade.alpha = 0
++            if let parent = self.previousSheet, parent.isUserInteractionEnabled {
++                parent.panel.transform = .identity
++            }
++        }, completion: { _ in self.removeFromSuperview(); done() })
++    }
++
++    @discardableResult func label(_ text: String, _ size: CGFloat, _ weight: UIFont.Weight, _ color: UIColor, _ frame: CGRect, in container: UIView? = nil) -> UILabel {
++        let l = UILabel(frame: frame)
++        l.font = .systemFont(ofSize: size, weight: weight)
++        l.textColor = color
++        l.text = text
++        (container ?? panel).addSubview(l)
++        return l
++    }
++
++    @discardableResult func button(_ title: String, _ symbol: String?, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat, filled: Bool = false, in container: UIView? = nil, action: @escaping () -> Void) -> UIButton {
++        let b = UIButton(type: .system)
++        b.frame = CGRect(x: x, y: y, width: width, height: height)
++        let glass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialLight))
++        glass.frame = b.bounds
++        glass.isUserInteractionEnabled = false
++        glass.layer.borderWidth = 0.65
++        glass.layer.borderColor = UIColor.white.withAlphaComponent(0.9).cgColor
++        glass.layer.cornerRadius = height / 2
++        glass.clipsToBounds = true
++        if !filled { b.insertSubview(glass, at: 0) }
++        b.backgroundColor = filled ? blue : UIColor.white.withAlphaComponent(0.32)
++        b.layer.cornerRadius = height / 2
++        b.tintColor = filled ? .white : .black
++        b.setTitleColor(b.tintColor, for: .normal)
++        b.titleLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
++        if let symbol {
++            let image = UIImageView(frame: b.bounds)
++            image.contentMode = .center
++            image.tintColor = filled ? .white : .black
++            image.image = symbol == "stack" ? demoCollectionStackIcon(size: 21, color: .white) : UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: symbol == "xmark" ? 16 : 19, weight: .medium))
++            if filled { b.addSubview(image) } else { glass.contentView.addSubview(image) }
++            b.accessibilityLabel = symbol == "chevron.left" ? "Back" : symbol == "xmark" ? "Cancel" : symbol == "checkmark" ? "Create" : symbol == "stack" ? "Collection" : "Share"
++        }
++        b.setTitle(title, for: .normal)
++        b.addAction(UIAction { _ in action() }, for: .touchUpInside)
++        (container ?? panel).addSubview(b)
++        return b
++    }
++
++    func field(_ placeholder: String, y: CGFloat) -> UITextField {
++        let f = UITextField(frame: CGRect(x: 16, y: y, width: w - 32, height: 52))
++        f.placeholder = placeholder
++        f.font = .systemFont(ofSize: 17)
++        f.backgroundColor = .white
++        f.layer.cornerRadius = 15
++        f.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 1))
++        f.leftViewMode = .always
++        f.clearButtonMode = .whileEditing
++        f.autocorrectionType = .no
++        f.addAction(UIAction { [weak f] _ in f?.resignFirstResponder() }, for: .editingDidEndOnExit)
++        panel.addSubview(f)
++        return f
++    }
++
++    func archive(_ y: CGFloat, _ size: CGFloat) {
++        let icon = UIImageView(frame: CGRect(x: (w - size)/2, y: y, width: size, height: size))
++        let gradient = CAGradientLayer()
++        gradient.colors = [UIColor.systemTeal.cgColor, blue.cgColor]
++        gradient.frame = icon.frame
++        gradient.cornerRadius = size/2
++        panel.layer.addSublayer(gradient)
++        icon.image = demoCollectionStackIcon(size: size * 0.60, color: .white)
++        icon.tintColor = .white
++        icon.contentMode = .center
++        panel.addSubview(icon)
++    }
++
++    private func listRow(in parent: UIView, y: CGFloat, height: CGFloat, title: String, action: @escaping () -> Void) -> UIButton {
++        let row = UIButton(type: .custom)
++        row.frame = CGRect(x: 0, y: y, width: parent.bounds.width, height: height)
++        row.backgroundColor = .white
++        row.accessibilityLabel = title
++        row.addAction(UIAction { _ in action() }, for: .touchUpInside)
++        row.addAction(UIAction { [weak row] _ in row?.backgroundColor = .systemGray5 }, for: [.touchDown, .touchDragEnter])
++        row.addAction(UIAction { [weak row] _ in row?.backgroundColor = .white }, for: [.touchCancel, .touchDragExit, .touchUpInside])
++        parent.addSubview(row)
++        if y > 0 {
++            let divider = UIView(frame: CGRect(x: 58, y: 0, width: row.bounds.width - 58, height: 0.5))
++            divider.backgroundColor = .separator
++            row.addSubview(divider)
++        }
++        let chevron = UIImageView(frame: CGRect(x: row.bounds.width - 30, y: 0, width: 18, height: height))
++        chevron.image = UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
++        chevron.contentMode = .center
++        chevron.tintColor = .tertiaryLabel
++        row.addSubview(chevron)
++        return row
++    }
++
++    private func rowIcon(_ symbol: String, in row: UIButton, color: UIColor, size: CGFloat = 34) {
++        let icon = UIImageView(frame: CGRect(x: 13, y: (row.bounds.height - size) / 2, width: size, height: size))
++        icon.backgroundColor = color.withAlphaComponent(0.1)
++        icon.layer.cornerRadius = size * 0.32
++        icon.layer.cornerCurve = .continuous
++        icon.contentMode = .center
++        icon.tintColor = color
++        icon.image = symbol == "stack" ? demoCollectionStackIcon(size: 21, color: color) : UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 19, weight: .medium))
++        row.addSubview(icon)
++    }
++
++    static func destination(on host: UIView, collections: [DemoMessageCollection], create: @escaping () -> Void, add: @escaping (DemoMessageCollection) -> Void) {
++        let v = sheet(host, "Add to Collection", 208)
++        let list = UIView(frame: CGRect(x: 16, y: 70, width: v.w - 32, height: 116))
++        list.layer.cornerRadius = 16
++        list.clipsToBounds = true
++        v.panel.addSubview(list)
++        let new = v.listRow(in: list, y: 0, height: 58, title: "New Collection") { [weak v] in v?.close(create) }
++        v.rowIcon("plus", in: new, color: v.blue)
++        v.label("New Collection", 17, .medium, v.blue, CGRect(x: 59, y: 0, width: list.bounds.width - 100, height: 58), in: new)
++        let existing = v.listRow(in: list, y: 58, height: 58, title: "Your Collections") { [weak v] in
++            guard let v else { return }
++            CollectionSheet.search(on: v, collections: collections, query: "", parent: v, select: add)
++        }
++        v.rowIcon("stack", in: existing, color: .label)
++        v.label("Your Collections", 17, .regular, .label, CGRect(x: 59, y: 0, width: list.bounds.width - 125, height: 58), in: existing).adjustsFontSizeToFitWidth = true
++        v.label("\(collections.count)", 17, .regular, .secondaryLabel, CGRect(x: list.bounds.width - 73, y: 0, width: 37, height: 58), in: existing).textAlignment = .right
++    }
++
++    static func search(on host: UIView, collections: [DemoMessageCollection], query: String, parent: CollectionSheet? = nil, select: @escaping (DemoMessageCollection) -> Void) {
++        let v = sheet(host, parent == nil ? "Collections" : "Your Collections", min(530, host.bounds.height * 0.68))
++        if parent != nil {
++            v.coverPreviousSheet()
++            v.closeButton?.removeFromSuperview()
++            v.button("", "chevron.left", 14, 14, 40, 40) { [weak v] in v?.close() }
++        }
++        let search = UISearchTextField(frame: CGRect(x: 16, y: 70, width: v.w - 32, height: 40))
++        search.placeholder = "Search collections"
++        search.text = query
++        search.autocapitalizationType = .none
++        search.autocorrectionType = .no
++        search.returnKeyType = .search
++        search.addAction(UIAction { [weak search] _ in search?.resignFirstResponder() }, for: .editingDidEndOnExit)
++        v.panel.addSubview(search)
++        let scroll = UIScrollView(frame: CGRect(x: 16, y: 124, width: v.w - 32, height: v.panel.bounds.height - 124))
++        scroll.keyboardDismissMode = .onDrag
++        scroll.contentInsetAdjustmentBehavior = .never
++        scroll.alwaysBounceVertical = true
++        v.panel.addSubview(scroll)
++        v.resultList = scroll
++        let rows = UIView()
++        rows.layer.cornerRadius = 16
++        rows.clipsToBounds = true
++        scroll.addSubview(rows)
++        let empty = v.label("No collections found", 16, .regular, .secondaryLabel, CGRect(x: 0, y: 62, width: scroll.bounds.width, height: 24), in: scroll)
++        empty.textAlignment = .center
++        let update = { [weak v, weak search, weak scroll, weak rows, weak empty, weak parent] in
++            guard let v, let scroll, let rows else { return }
++            let term = search?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
++            let matches = collections.filter { term.isEmpty || $0.title.localizedCaseInsensitiveContains(term) }
++            rows.subviews.forEach { $0.removeFromSuperview() }
++            rows.frame = CGRect(x: 0, y: 0, width: scroll.bounds.width, height: CGFloat(matches.count) * 64)
++            scroll.contentSize = CGSize(width: scroll.bounds.width, height: rows.bounds.height + 44)
++            scroll.contentOffset = .zero
++            empty?.isHidden = !matches.isEmpty
++            for (i, entry) in matches.enumerated() {
++                let row = v.listRow(in: rows, y: CGFloat(i) * 64, height: 64, title: entry.title) { [weak v, weak parent] in
++                    if let parent {
++                        parent.close()
++                        v?.close { select(entry) }
++                    } else {
++                        v?.close { select(entry) }
++                    }
++                }
++                row.accessibilityValue = entry.summary
++                v.rowIcon("stack", in: row, color: v.blue, size: 38)
++                let width = rows.bounds.width - 100
++                v.label(entry.title, 17, .medium, .label, CGRect(x: 63, y: 9, width: width, height: 23), in: row)
++                v.label(entry.summary, 14, .regular, .secondaryLabel, CGRect(x: 63, y: 33, width: width, height: 20), in: row)
++            }
++        }
++        search.addAction(UIAction { _ in update() }, for: .editingChanged)
++        update()
++    }
++
++    static func configure(on host: UIView, title: String, count: Int, editing: DemoMessageCollection? = nil, select: @escaping ([EnginePeer.Id], @escaping ([EnginePeer.Id]) -> Void) -> Void, save: @escaping (String, String?, [EnginePeer.Id]) -> Void) {
++        let v = sheet(host, editing == nil ? "New Collection" : "Edit Access", editing == nil ? 462 : 442)
++        let w = v.w
++        v.archive(70, 72)
++        v.label(editing?.summary ?? "\(count) selected", 14, .regular, .secondaryLabel, CGRect(x: 0, y: editing == nil ? 147 : 181, width: w, height: 22)).textAlignment = .center
++        let name = v.field("Collection Name", y: 183)
++        name.text = title
++        if editing != nil {
++            name.isHidden = true
++            v.coverPreviousSheet()
++            v.label(title, 21, .semibold, .label, CGRect(x: 24, y: 149, width: w - 48, height: 32)).textAlignment = .center
++        }
++        let offset: CGFloat = editing == nil ? 0 : -20
++        v.label("WHO CAN OPEN", 13, .regular, .secondaryLabel, CGRect(x: 30, y: 253 + offset, width: w - 60, height: 18))
++        let tabs = UISegmentedControl(items: ["People", "Password"])
++        tabs.frame = CGRect(x: 16, y: 279 + offset, width: w - 32, height: 34)
++        tabs.selectedSegmentIndex = editing?.passwordMode == true ? 1 : 0
++        v.panel.addSubview(tabs)
++
++        var viewers = editing?.viewerIds ?? CollectionsDemoPeers.members
++        let people = UIView(frame: CGRect(x: 16, y: 327 + offset, width: w - 32, height: 64))
++        people.layer.cornerRadius = 16
++        people.clipsToBounds = true
++        v.panel.addSubview(people)
++        let summary = UILabel()
++        let refresh = { [weak summary] in
++            let allMembers = CollectionsDemoPeers.members.allSatisfy(viewers.contains)
++            let names = viewers.compactMap { id -> String? in
++                if allMembers && CollectionsDemoPeers.members.contains(id) { return nil }
++                return CollectionsDemoPeers.people.first(where: { $0.id == id })?.name.components(separatedBy: " · ").first
++            }
++            var parts = allMembers ? ["All chat members"] : []
++            if names.count + parts.count > 3 {
++                parts.append("\(names.count) people")
++            } else {
++                parts.append(contentsOf: names)
++            }
++            summary?.text = parts.isEmpty ? "Only you" : parts.joined(separator: ", ")
++        }
++        let row = v.listRow(in: people, y: 0, height: 64, title: "Choose People") { [weak v, weak summary] in
++            v?.endEditing(true)
++            select(viewers) { ids in
++                viewers = ids
++                refresh()
++                summary?.superview?.accessibilityValue = summary?.text
++            }
++        }
++        v.rowIcon("person.2.fill", in: row, color: v.blue)
++        v.label("Choose People", 17, .regular, .label, CGRect(x: 59, y: 9, width: people.bounds.width - 96, height: 23), in: row)
++        summary.frame = CGRect(x: 59, y: 33, width: people.bounds.width - 96, height: 20)
++        summary.font = .systemFont(ofSize: 14)
++        summary.textColor = .secondaryLabel
++        row.addSubview(summary)
++        refresh()
++        row.accessibilityValue = summary.text
++        let pass = v.field("Set a Password", y: 327 + offset)
++        pass.isSecureTextEntry = true
++        if let editing, editing.passwordMode { pass.text = demoPasswords[editing.id] }
++        let hint = v.label("", 13, .regular, .secondaryLabel, CGRect(x: 30, y: 395 + offset, width: w - 60, height: 40))
++        hint.numberOfLines = 2
++        let update = { [weak tabs, weak people, weak pass, weak hint] in
++            let secure = tabs?.selectedSegmentIndex == 1
++            people?.isHidden = secure
++            pass?.isHidden = !secure
++            hint?.text = secure ? "Anyone with the password can open this collection." : "Only selected people can open this collection. You can change access anytime."
++        }
++        update()
++        tabs.addAction(UIAction { [weak tabs, weak pass, weak name] _ in
++            update()
++            name?.resignFirstResponder()
++            if tabs?.selectedSegmentIndex == 1 { pass?.becomeFirstResponder() } else { pass?.resignFirstResponder() }
++        }, for: .valueChanged)
++        let done = v.button("", "checkmark", w - 54, 14, 40, 40, filled: true) { [weak v] in
++            let title = name.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
++            guard !title.isEmpty else { name.becomeFirstResponder(); return }
++            let password = tabs.selectedSegmentIndex == 1 ? pass.text ?? "" : nil
++            guard password != "" else { pass.becomeFirstResponder(); return }
++            v?.close { save(title, password, viewers) }
++        }
++        done.accessibilityLabel = editing == nil ? "Create" : "Save"
++    }
++
++    static func confirm(on host: UIView, collection c: DemoMessageCollection, send: @escaping () -> Void) {
++        let v = sheet(host, "Share Collection", 368)
++        let w = v.w
++        v.archive(74, 66)
++        v.label(c.title, 20, .semibold, .black, CGRect(x: 20, y: 152, width: w - 40, height: 26)).textAlignment = .center
++        v.label(c.summary, 14, .regular, .secondaryLabel, CGRect(x: 0, y: 181, width: w, height: 20)).textAlignment = .center
++        let detail = c.passwordMode ? "Michael will need the password to see this collection and future updates." : (c.viewerIds.contains(CollectionsDemoPeers.michael) ? "Michael already has access and will see future updates." : "Sharing gives Michael access to this collection and all future updates.")
++        let l = v.label(detail, 15, .regular, .secondaryLabel, CGRect(x: 30, y: 210, width: w - 60, height: 68))
++        l.textAlignment = .center
++        l.numberOfLines = 3
++        v.button("Share with Michael · Event Owner", nil, 16, 295, w - 32, 52, filled: true) { [weak v] in v?.close(send) }
++    }
++
++    static func unlock(on host: UIView, password: String, done: @escaping () -> Void) {
++        let v = sheet(host, "Enter Password", 230)
++        let pass = v.field("Collection Password", y: 82)
++        pass.isSecureTextEntry = true
++        pass.becomeFirstResponder()
++        v.button("Open Collection", nil, 16, 154, v.w - 32, 52, filled: true) { [weak v] in
++            guard pass.text == password else { pass.text = ""; pass.placeholder = "Incorrect password"; return }
++            v?.close(done)
++        }
++    }
++
++
++    typealias EditAccess = (UIView, DemoMessageCollection, @escaping (DemoMessageCollection) -> Void) -> Void
++
++    static func showInfo(on viewer: UIView, collection c: DemoMessageCollection, author: Bool, edit: @escaping EditAccess, changed: @escaping (DemoMessageCollection) -> Void) {
++        let rows: [(String, String, String, UIColor)] = {
++            let owner = (author ? "Ryan (You)" : "Ryan", "Owner", "R", UIColor.systemIndigo)
++            if c.passwordMode {
++                return [owner, ("Anyone with the password", "Can view", "lock.fill", UIColor.systemBlue)]
++            }
++            var list = [owner]
++            let group = CollectionsDemoPeers.members.allSatisfy(c.viewerIds.contains)
++            if group { list.append(("Finance · NYC Gala", "Can view", "🥂", .systemPurple)) }
++            let colors: [UIColor] = [.systemPink, .systemTeal, .systemOrange, .systemBlue, .systemPurple]
++            for (index, person) in CollectionsDemoPeers.people.enumerated() where c.viewerIds.contains(person.id) {
++                if group && CollectionsDemoPeers.members.contains(person.id) { continue }
++                let name = !author && person.id == CollectionsDemoPeers.michael ? "Michael (You)" : person.name
++                list.append((name, "Can view", String(name.prefix(1)), colors[index % colors.count]))
++            }
++            return list
++        }()
++        let rowHeight: CGFloat = 54
++        let totalHeight = CGFloat(rows.count) * rowHeight
++        let rowsHeight = min(totalHeight, max(rowHeight, viewer.bounds.height - viewer.safeAreaInsets.bottom - 370))
++        let v = sheet(viewer, "Collection Info", 304 + rowsHeight)
++        v.accessibilityViewIsModal = true
++        let w = v.w
++        if author {
++            v.button("Edit", nil, w - 76, 14, 62, 40) { [weak v, weak viewer] in
++                guard let v else { return }
++                edit(v, c) { [weak v, weak viewer] updated in
++                    changed(updated)
++                    guard let v, let viewer, v.superview != nil else { return }
++                    v.removeFromSuperview()
++                    UIView.performWithoutAnimation {
++                        CollectionSheet.showInfo(on: viewer, collection: updated, author: author, edit: edit, changed: changed)
++                    }
++                }
++            }
++        }
++        let grabber = UIView(frame: CGRect(x: (w - 36) / 2, y: 6, width: 36, height: 5))
++        grabber.layer.cornerRadius = 2.5
++        grabber.backgroundColor = .systemGray3
++        v.panel.addSubview(grabber)
++        grabber.isUserInteractionEnabled = false
++        v.archive(68, 72)
++        let name = v.label(c.title, 21, .semibold, .label, CGRect(x: 18, y: 150, width: w - 36, height: 28))
++        name.textAlignment = .center
++        name.adjustsFontSizeToFitWidth = true
++        name.minimumScaleFactor = 0.75
++        v.label(c.summary, 15, .regular, .secondaryLabel, CGRect(x: 16, y: 179, width: w - 32, height: 21)).textAlignment = .center
++        v.label("ACCESS", 13, .regular, .secondaryLabel, CGRect(x: 31, y: 218, width: w - 62, height: 18))
++        let list = UIScrollView(frame: CGRect(x: 16, y: 242, width: w - 32, height: rowsHeight))
++        list.contentInsetAdjustmentBehavior = .never
++        list.contentSize = CGSize(width: list.bounds.width, height: totalHeight)
++        list.isScrollEnabled = totalHeight > rowsHeight
++        let dragArea = list.isScrollEnabled ? UIView(frame: CGRect(x: 0, y: 60, width: w, height: 181)) : v.panel
++        if dragArea !== v.panel { v.panel.addSubview(dragArea) }
++        dragArea.addGestureRecognizer(UIPanGestureRecognizer(target: v, action: #selector(v.dragInfo(_:))))
++        list.backgroundColor = .secondarySystemGroupedBackground
++        list.layer.cornerRadius = 16
++        list.layer.cornerCurve = .continuous
++        v.panel.addSubview(list)
++        for (i, row) in rows.enumerated() {
++            let y = CGFloat(i) * rowHeight
++            let avatar = v.label(row.2, row.2 == "🥂" ? 20 : 16, .medium, .white, CGRect(x: 13, y: y + 10, width: 34, height: 34), in: list)
++            avatar.backgroundColor = row.3
++            avatar.layer.cornerRadius = 17
++            avatar.clipsToBounds = true
++            avatar.textAlignment = .center
++            avatar.isAccessibilityElement = false
++            if row.2 == "lock.fill" {
++                avatar.text = nil
++                let lock = UIImageView(frame: avatar.bounds)
++                lock.image = UIImage(systemName: row.2, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))
++                lock.contentMode = .center
++                lock.tintColor = .white
++                avatar.addSubview(lock)
++            }
++            let role = v.label(row.1, 15, .regular, .secondaryLabel, CGRect(x: list.bounds.width - 96, y: y, width: 81, height: rowHeight), in: list)
++            role.textAlignment = .right
++            let person = v.label(row.0, 16, .regular, .label, CGRect(x: 58, y: y, width: list.bounds.width - 150, height: rowHeight), in: list)
++            person.numberOfLines = 2
++            person.adjustsFontSizeToFitWidth = true
++            person.minimumScaleFactor = 0.82
++            if i > 0 {
++                let separator = UIView(frame: CGRect(x: 58, y: y, width: list.bounds.width - 58, height: 0.5))
++                separator.backgroundColor = .separator
++                list.addSubview(separator)
++            }
++        }
++        let note = author ? "Only you can add messages. Viewers see updates automatically." : "Only Ryan can add messages. You’ll see updates automatically."
++        let footer = v.label(note, 13, .regular, .secondaryLabel, CGRect(x: 31, y: list.frame.maxY + 6, width: w - 62, height: 40))
++        footer.numberOfLines = 2
++        UIAccessibility.post(notification: .screenChanged, argument: name)
++    }
++
++    @objc private func dragInfo(_ pan: UIPanGestureRecognizer) {
++        let shift = max(0, pan.translation(in: self).y)
++        switch pan.state {
++        case .changed:
++            panel.transform = CGAffineTransform(translationX: 0, y: shift)
++            shade.alpha = max(0, 1 - shift / panel.bounds.height)
++        case .ended where shift > panel.bounds.height * 0.23 || pan.velocity(in: self).y > 650:
++            close()
++        case .cancelled, .ended, .failed:
++            UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0, options: [.beginFromCurrentState]) {
++                self.panel.transform = .identity
++                self.shade.alpha = 1
++            }
++        default:
++            break
++        }
++    }
++
++    struct MessageMetadata {
++        let time: String
++        let fileSize: String
++    }
++
++    static func viewer(on host: UIView, wallpaper: UIView?, collection c: DemoMessageCollection, author: Bool, metadata: [MessageMetadata], outgoingFill: UIColor, incomingDate: UIColor, outgoingDate: UIColor, add: @escaping () -> Void, share: @escaping (DemoMessageCollection) -> Void, edit: @escaping EditAccess) {
++        var current = c
++        let v = CollectionSheet(frame: host.bounds)
++        v.overrideUserInterfaceStyle = .light
++        v.panel.frame = host.bounds
++        v.panel.backgroundColor = UIColor(red: 0.63, green: 0.77, blue: 0.59, alpha: 1)
++        v.addSubview(v.panel)
++        if let wallpaper {
++            wallpaper.frame = v.bounds
++            wallpaper.isUserInteractionEnabled = false
++            v.panel.addSubview(wallpaper)
++        }
++        let w = v.w
++        let top = host.safeAreaInsets.top + 4
++        let bottom = host.bounds.height - max(16, host.safeAreaInsets.bottom - 12) - 44
++        let listTop = top + 44 + 8
++        let scroll = UIScrollView(frame: CGRect(x: 0, y: listTop, width: w, height: max(0, bottom - 8 - listTop)))
++        scroll.clipsToBounds = true
++        scroll.contentInsetAdjustmentBehavior = .never
++        scroll.alwaysBounceVertical = true
++        v.panel.addSubview(scroll)
++        let content = UIView()
++        scroll.addSubview(content)
++        let info = v.label(author ? "Your collection" : "Collection created by Ryan", 13, .semibold, .white, .zero, in: content)
++        info.sizeToFit()
++        info.frame = CGRect(x: (w - info.bounds.width - 18)/2, y: 0, width: info.bounds.width + 18, height: 24)
++        info.textAlignment = .center
++        info.backgroundColor = UIColor(red: 0.27, green: 0.47, blue: 0.16, alpha: 0.55)
++        info.layer.cornerRadius = 12
++        info.clipsToBounds = true
++        var y: CGFloat = 36
++        for (index, item) in c.items.enumerated() {
++            let details = metadata.indices.contains(index) ? metadata[index] : MessageMetadata(time: "", fileSize: "")
++            let mine = author && item.author == "Ryan"
++            let isEmma = item.author.hasPrefix("Emma")
++            let isJames = item.author.hasPrefix("James")
++            let avatar = v.label(isEmma ? "🐬" : isJames ? "🐧" : "🦊", 26, .regular, .white, .zero, in: content)
++            avatar.backgroundColor = isEmma ? .systemPink : .systemOrange
++            avatar.textAlignment = .center
++            avatar.layer.cornerRadius = 17
++            avatar.clipsToBounds = true
++            avatar.isHidden = mine
++            let bubble = UIView()
++            bubble.layer.cornerRadius = 17
++            bubble.backgroundColor = mine ? outgoingFill : .white
++            content.addSubview(bubble)
++            let maxWidth = min(304, w - 86)
++            let name = isEmma ? "Emma account manager" : isJames ? "James event manager" : item.author
++            let heading = v.label(name, 14, .regular, v.blue, CGRect(x: 11, y: 6, width: maxWidth - 20, height: 18), in: bubble)
++            heading.isHidden = mine
++            heading.adjustsFontSizeToFitWidth = true
++            var height: CGFloat = mine ? 7 : 25
++            var width = maxWidth
++            if let file = item.files.first {
++                if item.text.isEmpty { width = min(maxWidth, 210) }
++                let icon = UIImageView(frame: CGRect(x: 10, y: height + 1, width: 43, height: 43))
++                icon.contentMode = .center
++                icon.backgroundColor = v.blue
++                icon.layer.cornerRadius = 21.5
++                icon.tintColor = .white
++                icon.image = UIImage(systemName: "doc.fill")
++                bubble.addSubview(icon)
++                v.label(file, 16, .medium, v.blue, CGRect(x: 61, y: height + 2, width: width - 65, height: 21), in: bubble).adjustsFontSizeToFitWidth = true
++                v.label(details.fileSize, 13, .regular, incomingDate, CGRect(x: 61, y: height + 24, width: 95, height: 18), in: bubble)
++                height += 46
++            }
++            if !item.text.isEmpty {
++                let body = v.label(item.text, 17, .regular, .black, .zero, in: bubble)
++                body.numberOfLines = 0
++                // Match the chat's inset: leave space for the timestamp on the last line only.
++                let reserve = ceil((details.time as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 11)]).width) + 6
++                let fullText = NSMutableAttributedString(string: item.text, attributes: [.font: UIFont.systemFont(ofSize: 17)])
++                let spacer = NSTextAttachment()
++                spacer.bounds = CGRect(x: 0, y: 0, width: reserve, height: 1)
++                fullText.append(NSAttributedString(attachment: spacer))
++                body.attributedText = fullText
++                body.accessibilityLabel = item.text
++                let size = body.sizeThatFits(CGSize(width: width - 22, height: 10000))
++                body.frame = CGRect(x: 11, y: height, width: width - 22, height: ceil(size.height))
++                height += ceil(size.height)
++            }
++            height += 6
++            let tail = CAShapeLayer()
++            let path = UIBezierPath()
++            path.move(to: CGPoint(x: 0, y: height - 19))
++            path.addQuadCurve(to: CGPoint(x: -6, y: height), controlPoint: CGPoint(x: 1, y: height - 3))
++            path.addQuadCurve(to: CGPoint(x: 8, y: height - 4), controlPoint: CGPoint(x: 2, y: height))
++            path.addLine(to: CGPoint(x: 10, y: height - 12))
++            path.close()
++            if mine { path.apply(CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: width, ty: 0)) }
++            tail.path = path.cgPath
++            tail.fillColor = bubble.backgroundColor?.cgColor
++            bubble.layer.insertSublayer(tail, at: 0)
++            avatar.frame = CGRect(x: 10, y: y + height - 34, width: 34, height: 34)
++            bubble.frame = CGRect(x: mine ? w - width - 10 : 50, y: y, width: width, height: height)
++            v.label(details.time, 11, .regular, mine ? outgoingDate : incomingDate, CGRect(x: width - 88, y: height - 18, width: 78, height: 14), in: bubble).textAlignment = .right
++            y += height + 4
++        }
++        let start = max(6, scroll.bounds.height - 6 - y)
++        content.frame = CGRect(x: 0, y: start, width: w, height: y)
++        scroll.contentSize = CGSize(width: w, height: start + y + 6)
++        v.button("", "chevron.left", 14, top, 44, 44) { [weak v] in v?.close() }
++        let titleWidth = min(w - 132, max(162, ceil((c.title as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 15, weight: .semibold)]).width) + 38))
++        let title = v.button("", nil, (w - titleWidth)/2, top, titleWidth, 44) {
++            scroll.setContentOffset(.zero, animated: true)
++        }
++        let heading = v.label(c.title, 15, .semibold, .black, CGRect(x: 21, y: 3, width: titleWidth - 29, height: 20), in: title)
++        heading.textAlignment = .center
++        let lock = UIImageView(image: UIImage(systemName: "lock.fill"))
++        let labelWidth = min(heading.bounds.width, heading.intrinsicContentSize.width)
++        lock.frame = CGRect(x: (titleWidth - labelWidth) / 2 - 8, y: 6, width: 10, height: 13)
++        lock.contentMode = .scaleAspectFit
++        lock.tintColor = v.blue
++        title.addSubview(lock)
++        v.label("Collection", 13, .regular, .secondaryLabel, CGRect(x: 0, y: 23, width: titleWidth, height: 17), in: title).textAlignment = .center
++        let badge = v.button("", "stack", w - 58, top, 44, 44, filled: true) { [weak v] in
++            guard let v else { return }
++            CollectionSheet.showInfo(on: v, collection: current, author: author, edit: edit, changed: { current = $0 })
++        }
++        badge.accessibilityLabel = "Collection Info"
++        #if DEBUG
++        if author {
++            let press = UILongPressGestureRecognizer(target: v, action: #selector(openMotionLab(_:)))
++            badge.addGestureRecognizer(press)
++            badge.accessibilityCustomActions = [UIAccessibilityCustomAction(name: "Motion Lab") { [weak v] _ in
++                guard let v else { return false }
++                CollectionMotionLab.present(on: v)
++                return true
++            }]
++        }
++        #endif
++        badge.layer.borderColor = UIColor.white.withAlphaComponent(0.7).cgColor
++        badge.layer.borderWidth = 2
++        let key = "demo.saved." + c.id.uuidString
++        let saved = UserDefaults.standard.bool(forKey: key)
++        let main = v.button(author ? "Add messages" : saved ? "✓ Saved" : "Save Collection", nil, (w - 208)/2, bottom, 150, 44) { [weak v] in
++            if author { v?.close(add) }
++        }
++        if !author {
++            main.addAction(UIAction { [weak main] _ in
++                let active = !UserDefaults.standard.bool(forKey: key)
++                UserDefaults.standard.set(active, forKey: key)
++                main?.setTitle(active ? "✓ Saved" : "Save Collection", for: .normal)
++            }, for: .touchUpInside)
++        }
++        v.button("", "arrowshape.turn.up.right", (w + 120)/2, bottom, 44, 44) { [weak v] in v?.close { share(current) } }
++        host.addSubview(v)
++        v.panel.transform = CGAffineTransform(translationX: 0, y: host.bounds.height)
++        UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.94, initialSpringVelocity: 0, options: []) { v.panel.transform = .identity }
++    }
++}
++
++private final class CollectionMotion: UIView {
++    private static let impact: CGFloat = 0.36
++    static let duration: CGFloat = 0.54
++
++    private final class Ticker: NSObject {
++        weak var motion: CollectionMotion?
++        @objc func step(_ link: CADisplayLink) { motion?.step(link) }
++    }
++
++    private let ticker = Ticker()
++    private var link: CADisplayLink?
++    private var previousTimestamp: CFTimeInterval?
++    private var time: CGFloat = 0
++    private var speed: CGFloat = 1
++    private var impacted = false
++    private let bubbles: [UIView]
++    private let origins: [CGPoint]
++    private let card: UIView
++    private let creating: Bool
++    private let originalSummary: String?
++    var committedSummary: String?
++    var onImpact: (() -> Void)?
++    var onEnd: (() -> Void)?
++    var onTime: ((CGFloat) -> Void)?
++
++    init(frame: CGRect, bubbles: [UIView], card: UIView, creating: Bool) {
++        self.bubbles = bubbles
++        self.origins = bubbles.map(\.center)
++        self.card = card
++        self.creating = creating
++        self.originalSummary = (card.viewWithTag(demoCollectionSummaryTag) as? UILabel)?.text
++        super.init(frame: frame)
++        accessibilityElementsHidden = true
++        for bubble in bubbles { addSubview(bubble) }
++        // The opaque face clips the moving bubbles by occlusion.
++        addSubview(card)
++        ticker.motion = self
++        render(at: 0)
++    }
++
++    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
++    deinit { link?.invalidate() }
++
++    static func clipBubble(_ bubble: UIView, incoming: Bool) {
++        let bounds = bubble.bounds
++        let body = bounds.insetBy(dx: 4, dy: 0)
++        let path = UIBezierPath(roundedRect: body, cornerRadius: min(16, body.height / 2))
++        let leftTail = UIBezierPath()
++        leftTail.move(to: CGPoint(x: 0, y: bounds.maxY))
++        leftTail.addQuadCurve(to: CGPoint(x: 7, y: bounds.maxY - 10), controlPoint: CGPoint(x: 6, y: bounds.maxY - 2))
++        leftTail.addLine(to: CGPoint(x: 16, y: bounds.maxY - 6))
++        leftTail.addQuadCurve(to: CGPoint(x: 0, y: bounds.maxY), controlPoint: CGPoint(x: 9, y: bounds.maxY))
++        leftTail.close()
++        if !incoming { leftTail.apply(CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: bounds.width, ty: 0)) }
++        path.append(leftTail)
++        let mask = CAShapeLayer()
++        mask.path = path.cgPath
++        bubble.layer.mask = mask
++    }
++
++    func play(speed: CGFloat) {
++        self.speed = speed
++        pause()
++        let link = CADisplayLink(target: ticker, selector: #selector(Ticker.step(_:)))
++        self.link = link
++        link.add(to: .main, forMode: .common)
++    }
++
++    func pause() {
++        link?.invalidate()
++        link = nil
++        previousTimestamp = nil
++    }
++
++    func seek(_ time: CGFloat) {
++        self.time = min(Self.duration, max(0, time))
++        render(at: self.time)
++        onTime?(self.time)
++    }
++
++    private func step(_ link: CADisplayLink) {
++        let elapsed = link.timestamp - (previousTimestamp ?? link.timestamp)
++        previousTimestamp = link.timestamp
++        var next = min(Self.duration, time + CGFloat(elapsed) * speed)
++        if committedSummary == nil { next = min(next, Self.impact - 0.0001) }
++        seek(next)
++        if next >= Self.impact && !impacted {
++            impacted = true
++            onImpact?()
++        }
++        if next >= Self.duration {
++            pause()
++            onEnd?()
++        }
++    }
++
++    private func render(at time: CGFloat) {
++        let landed = time >= Self.impact && committedSummary != nil
++        let frame = card.bounds
++        // The card stays anchored as the bubbles move behind its opaque face.
++        let center = card.center
++        let edgeY = center.y - frame.height / 2 + 17
++        for (index, bubble) in bubbles.enumerated() {
++            let order = CGFloat(index)
++            let start = order * 0.032
++            let end = Self.impact - CGFloat(bubbles.count - 1 - index) * 0.026
++            let t = min(1, max(0, (time - start) / (end - start)))
++            let u = t * t * (3 - 2 * t)
++            let origin = origins[index]
++            let finalScale = min(0.37, 110 / max(1, bubble.bounds.height), (frame.width - 36) / max(1, bubble.bounds.width))
++            let halfHeight = bubble.bounds.height * finalScale / 2
++            let target = CGPoint(x: center.x + (order - 1) * 9, y: edgeY + max(24, halfHeight + 4))
++            let control = CGPoint(x: target.x + (origin.x - target.x) * 0.32, y: min(origin.y, edgeY) - 30)
++            let inverse = 1 - u
++            bubble.center = CGPoint(
++                x: inverse * inverse * origin.x + 2 * inverse * u * control.x + u * u * target.x,
++                y: inverse * inverse * origin.y + 2 * inverse * u * control.y + u * u * target.y
++            )
++            let scale = 1 - u * (1 - finalScale)
++            bubble.transform = CGAffineTransform(rotationAngle: sin(.pi * u) * (order - 1) * 0.09).scaledBy(x: scale, y: scale)
++            bubble.isHidden = time >= end && (index < bubbles.count - 1 || landed)
++        }
++        let reveal = min(1, max(0, (time - 0.19) / 0.12))
++        let recoil = landed ? 0.027 * max(0, 1 - (time - Self.impact) / 0.16) : 0
++        let scale = (creating ? 0.96 + reveal * 0.04 : 1) + recoil
++        card.alpha = creating ? reveal : 1
++        card.transform = CGAffineTransform(scaleX: scale, y: scale)
++        if let counter = card.viewWithTag(demoCollectionSummaryTag) as? UILabel {
++            counter.text = landed ? committedSummary : originalSummary
++        }
++    }
++}
++
++#if DEBUG
++@available(iOS 15.0, *)
++private final class CollectionMotionLab: UIView {
++    private let stage = UIView()
++    private let slider = UISlider()
++    private let clock = UILabel()
++    private var motion: CollectionMotion?
++
++    static func present(on host: UIView) {
++        let lab = CollectionMotionLab(frame: host.bounds)
++        lab.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++        host.addSubview(lab)
++        lab.configure()
++    }
++
++    private func configure() {
++        backgroundColor = .systemBackground
++        stage.backgroundColor = UIColor(red: 0.87, green: 0.93, blue: 0.84, alpha: 1)
++        stage.layer.cornerRadius = 20
++        stage.clipsToBounds = true
++        let close = UIButton(type: .system)
++        close.setTitle("Close", for: .normal)
++        close.addAction(UIAction { [weak self] _ in self?.removeFromSuperview() }, for: .touchUpInside)
++        let heading = UILabel()
++        heading.text = "Collection Motion Lab"
++        heading.font = .preferredFont(forTextStyle: .headline)
++        let header = UIStackView(arrangedSubviews: [heading, close])
++        let controls = UIStackView()
++        controls.distribution = .fillEqually
++        for (title, creating, speed): (String, Bool, CGFloat) in [
++            ("Create 1×", true, 1), ("Add 1×", false, 1),
++            ("Create 0.25×", true, 0.25), ("Add 0.25×", false, 0.25)
++        ] {
++            let button = UIButton(type: .system)
++            button.setTitle(title, for: .normal)
++            button.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
++            button.addAction(UIAction { [weak self] _ in self?.run(creating: creating, speed: speed) }, for: .touchUpInside)
++            controls.addArrangedSubview(button)
++        }
++        slider.maximumValue = Float(CollectionMotion.duration)
++        slider.accessibilityLabel = "Animation timeline"
++        slider.addAction(UIAction { [weak self] _ in
++            guard let self else { return }
++            self.motion?.pause()
++            self.motion?.seek(CGFloat(self.slider.value))
++        }, for: .valueChanged)
++        clock.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
++        clock.text = "0 ms"
++        let column = UIStackView(arrangedSubviews: [header, stage, clock, slider, controls])
++        column.axis = .vertical
++        column.spacing = 12
++        column.translatesAutoresizingMaskIntoConstraints = false
++        addSubview(column)
++        NSLayoutConstraint.activate([
++            column.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 16),
++            column.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -16),
++            column.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 8),
++            column.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -12),
++            controls.heightAnchor.constraint(equalToConstant: 44)
++        ])
++        layoutIfNeeded()
++        run(creating: true, speed: nil)
++    }
++
++    private func run(creating: Bool, speed: CGFloat?) {
++        motion?.pause()
++        motion?.removeFromSuperview()
++        let w = stage.bounds.width
++        let h = stage.bounds.height
++        let fill = UIColor(red: 0.88, green: 0.98, blue: 0.82, alpha: 1)
++        let bubbles = ["Gala Budget.pdf", "Dinner menu for 80 guests", "Jazz Trio.pdf"].enumerated().map { index, text -> UIView in
++            let bubble = UILabel(frame: CGRect(x: index == 1 ? w - 218 : 16, y: h * 0.12 + CGFloat(index) * 59, width: 202, height: 46))
++            bubble.text = "   " + text
++            bubble.textColor = .black
++            bubble.font = .systemFont(ofSize: 14)
++            bubble.backgroundColor = index == 1 ? fill : .white
++            CollectionMotion.clipBubble(bubble, incoming: index != 1)
++            return bubble
++        }
++        let width = min(290, w - 24)
++        let card = makeCollectionPreview("New Year’s Gala\n" + (creating ? "" : "2 messages · 1 file"), width: width + 8, incoming: false, face: fill, primary: .black, secondary: .darkGray, tint: UIColor(red: 0.18, green: 0.42, blue: 0.24, alpha: 1))
++        card.frame = CGRect(x: w - width - 12, y: h - 174, width: width, height: 152)
++        let motion = CollectionMotion(frame: stage.bounds, bubbles: bubbles, card: card, creating: creating)
++        motion.isUserInteractionEnabled = false
++        motion.committedSummary = creating ? "3 messages · 2 files" : "5 messages · 3 files"
++        motion.onTime = { [weak self] time in
++            self?.slider.value = Float(time)
++            self?.clock.text = "\(Int((time * 1000).rounded())) ms"
++        }
++        stage.addSubview(motion)
++        self.motion = motion
++        motion.seek(0)
++        if let speed { motion.play(speed: speed) }
++    }
++}
++#endif
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
+index bacb57f896e28794fef4e58b8f6855cb38784717..d6447168a01fd71c802162ce3fada8f65d3818ad 100644
+--- a/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
++++ b/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
+@@ -1762,6 +1762,7 @@ extension ChatControllerImpl {
+                 completion(.immediate)
+             }
+         }, cancelMessageSelection: { [weak self] transition in
++            self?.demoCollectionTarget = nil
+             guard let self else {
+                 return
+             }
+@@ -4848,6 +4849,15 @@ extension ChatControllerImpl {
+             // own pieces from where everything is going, on the same transition.
+             self.chatDisplayNode.view.layoutIfNeeded()
+         }
++        if isOfflineDemoEnabled, case .peer(CollectionsDemoPeers.finance) = self.chatLocation {
++            interfaceInteraction.isAddingToCollection = { [weak self] in self?.demoCollectionTarget != nil }
++            interfaceInteraction.addSelectedMessagesToCollection = { [weak self] in
++                self?.presentAddToDemoCollection()
++            }
++            interfaceInteraction.openCollectionsSearch = { [weak self] query in
++                self?.presentDemoCollectionsSearch(query: query)
++            }
++        }
+         self.interfaceInteraction = interfaceInteraction
+         
+         if let search = self.focusOnSearchAfterAppearance {
+diff --git a/submodules/TelegramUI/Sources/ChatController.swift b/submodules/TelegramUI/Sources/ChatController.swift
+index 51ea8df48173b5d055124954a6daafd2b450f026..ea3db87158b236d2dde12092d361ea8f3a794032 100644
+--- a/submodules/TelegramUI/Sources/ChatController.swift
++++ b/submodules/TelegramUI/Sources/ChatController.swift
+@@ -251,6 +251,8 @@ struct ScrolledToMessageId: Equatable {
+ }
+ 
+ public final class ChatControllerImpl: TelegramBaseController, ChatController, GalleryHiddenMediaTarget, UIDropInteractionDelegate, NotificationOpenHeldChat {    
++    var demoCollectionTarget: DemoMessageCollection?
++
+     var validLayout: ContainerViewLayout?
+     
+     public weak var parentController: ViewController?
+@@ -7761,6 +7763,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+ 
+     override public func viewDidAppear(_ animated: Bool) {
+         super.viewDidAppear(animated)
++        if isOfflineDemoEnabled, case .peer(CollectionsDemoPeers.finance) = self.chatLocation {
++            self.context.engine.messages.playCollectionScene()
++        }
+         self.forwardSideListAppearance(.didAppear, animated: animated)
+         self.prewarmSideListPanel()
+         // The chat's unread counters are on screen again: asked again if it was away.
+@@ -10147,6 +10152,10 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+         confirmed: (() -> Void)? = nil,
+         commit: @escaping () -> Void = {}
+     ) {
++        if self.openDemoCollectionLink(url, from: message?.id) {
++            progress?.set(.single(false))
++            return
++        }
+         self.commitPurposefulAction()
+         
+         if allowInlineWebpageResolution, let message, let webpage = message.media.first(where: { $0 is TelegramMediaWebpage }) as? TelegramMediaWebpage, case let .Loaded(content) = webpage.content, content.url == url {
+diff --git a/submodules/TelegramUI/Sources/ChatTagSearchInputPanelNode.swift b/submodules/TelegramUI/Sources/ChatTagSearchInputPanelNode.swift
+index 816e4eee01950d01ecef2e89de2fcde046000b93..5847d8e0dfe5415d07912dde1be4792590c6d8f2 100644
+--- a/submodules/TelegramUI/Sources/ChatTagSearchInputPanelNode.swift
++++ b/submodules/TelegramUI/Sources/ChatTagSearchInputPanelNode.swift
+@@ -64,6 +64,7 @@ final class ChatTagSearchInputPanelNode: ChatInputPanelNode {
+     private let leftControlsBackgroundView: GlassBackgroundView
+     private let rightControlsBackgroundView: GlassBackgroundView
+     private let calendarButton = ComponentView<Empty>()
++    private let collectionsButton = ComponentView<Empty>()
+     private var membersButton: ComponentView<Empty>?
+     private var resultsText: ComponentView<Empty>?
+     private var listModeButton: ComponentView<Empty>?
+@@ -300,6 +301,36 @@ final class ChatTagSearchInputPanelNode: ChatInputPanelNode {
+ 
+         let size = CGSize(width: params.width - params.additionalSideInsets.left * 2.0 - params.leftInset * 2.0, height: height)
+         
++        var collectionsFrame: CGRect?
++        if self.interfaceInteraction?.openCollectionsSearch != nil {
++            canChangeListMode = false
++            let collectionsSize = self.collectionsButton.update(
++                transition: .immediate,
++                component: AnyComponent(PlainButtonComponent(
++                    content: AnyComponent(MultilineTextComponent(text: .plain(NSAttributedString(
++                        string: "Collections",
++                        font: Font.semibold(15.0),
++                        textColor: params.interfaceState.theme.chat.inputPanel.panelControlColor
++                    )))),
++                    minSize: CGSize(width: 105.0, height: 40.0),
++                    action: { [weak self] in
++                        guard let self else { return }
++                        self.interfaceInteraction?.openCollectionsSearch?(self.currentLayout?.params.interfaceState.search?.query ?? "")
++                    }
++                )),
++                environment: {},
++                containerSize: size
++            )
++            if let view = self.collectionsButton.view {
++                if view.superview == nil { self.view.addSubview(view) }
++                let frame = CGRect(x: params.width - params.rightInset - 8.0 - collectionsSize.width, y: floor((height - collectionsSize.height) * 0.5), width: collectionsSize.width, height: collectionsSize.height)
++                collectionsFrame = frame
++                transition.setFrame(view: view, frame: frame)
++            }
++        } else {
++            self.collectionsButton.view?.removeFromSuperview()
++        }
++
+         var listModeButtonFrameValue: CGRect?
+         if canChangeListMode {
+             var listModeButtonTransition = transition
+@@ -563,6 +594,7 @@ final class ChatTagSearchInputPanelNode: ChatInputPanelNode {
+         transition.setAlpha(view: self.leftControlsBackgroundView, alpha: leftControlsRect.isEmpty ? 0.0 : 1.0)
+         
+         let rightControlsFrames: [CGRect?] = [
++            collectionsFrame,
+             listModeButtonFrameValue
+         ]
+         var rightControlsRect = CGRect()
+diff --git a/submodules/TelegramUI/Sources/ContactMultiselectionController.swift b/submodules/TelegramUI/Sources/ContactMultiselectionController.swift
+index 8edbe0869773adcbc4ec0d0a3c9126214ee0929b..a17e0b6deef200ef6ed0cae5e64166ae16fab8b5 100644
+--- a/submodules/TelegramUI/Sources/ContactMultiselectionController.swift
++++ b/submodules/TelegramUI/Sources/ContactMultiselectionController.swift
+@@ -31,6 +31,7 @@ private func peerTokenTitle(accountPeerId: EnginePeer.Id, peer: EnginePeer, stri
+ 
+ class ContactMultiselectionControllerImpl: ViewController, ContactMultiselectionController {
+     private let params: ContactMultiselectionControllerParams
++    private let topPeers: ContactListPresentation.TopPeers?
+     private let context: AccountContext
+     private let mode: ContactMultiselectionControllerMode
+     private let isPeerEnabled: ((EnginePeer) -> Bool)?
+@@ -94,7 +95,8 @@ class ContactMultiselectionControllerImpl: ViewController, ContactMultiselection
+         return displayNode.isCallVideoOptionSelected
+     }
+     
+-    init(_ params: ContactMultiselectionControllerParams) {
++    init(_ params: ContactMultiselectionControllerParams, topPeers: ContactListPresentation.TopPeers? = nil) {
++        self.topPeers = topPeers
+         self.params = params
+         self.context = params.context
+         self.mode = params.mode
+@@ -328,7 +330,7 @@ class ContactMultiselectionControllerImpl: ViewController, ContactMultiselection
+     }
+     
+     override func loadDisplayNode() {
+-        self.displayNode = ContactMultiselectionControllerNode(navigationBar: self.navigationBar, context: self.context, presentationData: self.presentationData, updatedPresentationData: self.params.updatedPresentationData, mode: self.mode, isPeerEnabled: self.isPeerEnabled, attemptDisabledItemSelection: self.attemptDisabledItemSelection, options: self.options, filters: self.filters, onlyWriteable: self.onlyWriteable, isGroupInvitation: self.isGroupInvitation, limit: self.limit, reachedSelectionLimit: self.params.reachedLimit, present: { [weak self] c, a in
++        self.displayNode = ContactMultiselectionControllerNode(navigationBar: self.navigationBar, context: self.context, presentationData: self.presentationData, updatedPresentationData: self.params.updatedPresentationData, mode: self.mode, topPeers: self.topPeers, isPeerEnabled: self.isPeerEnabled, attemptDisabledItemSelection: self.attemptDisabledItemSelection, options: self.options, filters: self.filters, onlyWriteable: self.onlyWriteable, isGroupInvitation: self.isGroupInvitation, limit: self.limit, reachedSelectionLimit: self.params.reachedLimit, present: { [weak self] c, a in
+             self?.present(c, in: .window(.root), with: a)
+         })
+         switch self.contactsNode.contentNode {
+diff --git a/submodules/TelegramUI/Sources/ContactMultiselectionControllerNode.swift b/submodules/TelegramUI/Sources/ContactMultiselectionControllerNode.swift
+index 358aa6ec7f1afce5f4d3491d82b8cf4ae01423b3..05129e181c606b91df0fd04b1b7212cb3cc8f019 100644
+--- a/submodules/TelegramUI/Sources/ContactMultiselectionControllerNode.swift
++++ b/submodules/TelegramUI/Sources/ContactMultiselectionControllerNode.swift
+@@ -92,7 +92,7 @@ final class ContactMultiselectionControllerNode: ASDisplayNode {
+         return self.footerPanelNode?.isCheckOptionSelected ?? false
+     }
+     
+-    init(navigationBar: NavigationBar?, context: AccountContext, presentationData: PresentationData, updatedPresentationData: (initial: PresentationData, signal: Signal<PresentationData, NoError>)?, mode: ContactMultiselectionControllerMode, isPeerEnabled: ((EnginePeer) -> Bool)?, attemptDisabledItemSelection: ((EnginePeer, ChatListDisabledPeerReason) -> Void)?, options: Signal<[ContactListAdditionalOption], NoError>, filters: [ContactListFilter], onlyWriteable: Bool, isGroupInvitation: Bool, limit: Int32?, reachedSelectionLimit: ((Int32) -> Void)?, present: @escaping (ViewController, Any?) -> Void) {
++    init(navigationBar: NavigationBar?, context: AccountContext, presentationData: PresentationData, updatedPresentationData: (initial: PresentationData, signal: Signal<PresentationData, NoError>)?, mode: ContactMultiselectionControllerMode, topPeers: ContactListPresentation.TopPeers?, isPeerEnabled: ((EnginePeer) -> Bool)?, attemptDisabledItemSelection: ((EnginePeer, ChatListDisabledPeerReason) -> Void)?, options: Signal<[ContactListAdditionalOption], NoError>, filters: [ContactListFilter], onlyWriteable: Bool, isGroupInvitation: Bool, limit: Int32?, reachedSelectionLimit: ((Int32) -> Void)?, present: @escaping (ViewController, Any?) -> Void) {
+         self.navigationBar = navigationBar
+         
+         self.context = context
+@@ -114,7 +114,9 @@ final class ContactMultiselectionControllerNode: ASDisplayNode {
+         switch mode {
+         case let .peerSelection(_, searchGroups, searchChannels):
+             includeChatList = searchGroups || searchChannels
+-            if searchGroups {
++            if topPeers != nil && isOfflineDemoEnabled {
++                placeholder = "Search by name or username"
++            } else if searchGroups {
+                 placeholder = self.presentationData.strings.Contacts_SearchUsersAndGroupsLabel
+             } else {
+                 placeholder = self.presentationData.strings.Contacts_SearchLabel
+@@ -219,7 +221,9 @@ final class ContactMultiselectionControllerNode: ASDisplayNode {
+         } else {
+             let displayTopPeers: ContactListPresentation.TopPeers
+             var selectedPeers: [EnginePeer.Id] = []
+-            if case let .premiumGifting(birthdays, selectToday, hasActions) = mode {
++            if let topPeers {
++                displayTopPeers = topPeers
++            } else if case let .premiumGifting(birthdays, selectToday, hasActions) = mode {
+                 if let birthdays {
+                     let currentDate = Date()
+                     let currentTimeZone = TimeZone.current

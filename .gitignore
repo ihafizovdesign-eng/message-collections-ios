@@ -1,0 +1,7 @@
+.DS_Store
+/logs/
+/run/
+/tools/
+/simulator.json
+*.ipa
+*.mp4

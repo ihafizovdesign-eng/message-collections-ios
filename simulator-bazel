@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+bazel="$here/tools/bazel-9.2.0-darwin-arm64"
+if [[ "$1" == build ]]; then
+    # Make.py accepts --bazelArguments but does not pass them to invoke_build.
+    set -- "$@" --jobs=5 --worker_max_instances=3 --local_resources=memory=8192 \
+        --http_timeout_scaling=4 --//Telegram:disableProvisioningProfiles \
+        --//Telegram:disableExtensions --lockfile_mode=error --distdir="$here/tools/dist"
+fi
+exec "$bazel" "$@"
